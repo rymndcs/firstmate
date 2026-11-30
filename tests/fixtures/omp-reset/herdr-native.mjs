@@ -14,7 +14,7 @@ const cli = args => {
 };
 const quote = value => `'${value.replaceAll("'", "'\\''")}'`;
 const names = execFileSync('git', ['-C', root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], { encoding: 'utf8' }).split('\0').filter(Boolean);
-for (const mode of ['normal', 'blank', 'draft', 'stale']) {
+for (const mode of ['normal', 'blank', 'draft', 'stale', 'takeover']) {
   const project = `${lab}/${mode}`;
   const clone = spawnSync('git', ['clone', '-q', '--shared', root, project], { encoding: 'utf8' });
   assert.equal(clone.status, 0, clone.stderr);
@@ -63,7 +63,7 @@ for (const mode of ['normal', 'blank', 'draft', 'stale']) {
     '--no-extensions', '-e', quote(`${project}/herdr-driver.ts`), '--no-context-files', '--no-rules', '--no-skills', '--no-title', '--no-lsp',
     '--tools', 'bash,read,lab_reset', '--model', quote(process.env.FM_OMP_LIVE_MODEL ?? 'anthropic/claude-sonnet-5-5'), '--thinking', 'low',
     '--approval-mode', 'yolo', '--session-dir', quote(`${lab}/${mode}-sessions`), quote(prompt)].join(' ');
-  const completed = waitFor(events => events.filter(event => event.kind === 'seeded').length === 2 || events.some(event => ['recovery', 'draft-preserved', 'stale-preserved'].includes(event.kind)));
+  const completed = waitFor(events => events.filter(event => event.kind === 'seeded').length === 2 || events.some(event => ['recovery', 'draft-preserved', 'stale-preserved', 'takeover-refused'].includes(event.kind)));
   const draftRequested = mode === 'draft' ? waitFor(events => events.some(event => event.kind === 'request-draft')) : undefined;
   const launch = `${project}/launch-native.sh`;
   writeFileSync(launch, `#!/usr/bin/env bash\n${command}\n`, { mode: 0o700 });
@@ -91,6 +91,16 @@ for (const mode of ['normal', 'blank', 'draft', 'stale']) {
     assert.equal(existsSync(`${project}/state/.omp-reset-handoff.json`), false);
     assert.equal(existsSync(`${project}/state/.omp-reset-submit.log`), false);
   } else {
+    if (mode === 'takeover') {
+      const before = events.find(event => event.kind === 'takeover-before');
+      const acquired = events.find(event => event.kind === 'takeover-acquired');
+      assert.equal(before?.markerExists, false, 'native startup must skip proof under the earlier live owner');
+      assert.notEqual(before?.previousPid, before?.pid);
+      assert.equal(acquired?.status, 0, acquired?.output);
+      assert.equal(acquired?.lock, String(before.pid), 'actual fm-lock.sh must acquire the same native omp process');
+      assert.equal(events.find(event => event.kind === 'prepared')?.error, false, 'matching native extension must prepare after lawful ownership takeover');
+      assert.ok(events.filter(event => event.kind === 'takeover-proof').every(event => event.marker === `sha256:${manifest['.omp/extensions/fm-primary-omp.ts']}\n${before.pid}\n`), 'native takeover must refresh the loaded version and its own PID');
+    }
     assert.equal(events.find(event => event.kind === 'prepared')?.editor, mode === 'blank' ? '\n \t\n' : '');
     assert.equal(events.find(event => event.kind === 'ready')?.error, false);
     assert.equal(events.filter(event => event.kind === 'switched').length, 2, `${version} ${mode}: native reset must switch twice; ${JSON.stringify(events)}`);

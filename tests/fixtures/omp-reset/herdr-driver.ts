@@ -1,5 +1,6 @@
-import { appendFileSync, writeFileSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import primary from './.omp/extensions/fm-primary-omp.ts';
 
 export default function (pi: any) {
@@ -9,6 +10,7 @@ export default function (pi: any) {
   const log = (event: any) => appendFileSync(`${root}/events.jsonl`, JSON.stringify({ timestamp: new Date().toISOString(), ...event }) + '\n');
   let reset: any;
   let resetCount = 0;
+  let earlierOwner: ReturnType<typeof spawn> | undefined;
   let pendingDraft: (() => void) | undefined;
   const wrap = (ctx: any) => new Proxy(ctx, { get(target, key) {
     if (key === 'getContextUsage') return () => ({ tokens: 60000, contextWindow: 100000, percent: 60 });
@@ -25,8 +27,12 @@ export default function (pi: any) {
     } });
     return Reflect.get(target, key);
   } });
-  pi.on('session_start', (_event: any, ctx: any) => {
-    writeFileSync(`${root}/state/.lock`, `${process.pid}\n`);
+  pi.on('session_start', async (_event: any, ctx: any) => {
+    if (mode === 'takeover') {
+      earlierOwner = spawn('bash', ['-c', 'exec -a codex cat'], { stdio: ['pipe', 'ignore', 'inherit'] });
+      await once(earlierOwner, 'spawn');
+    }
+    writeFileSync(`${root}/state/.lock`, `${earlierOwner?.pid ?? process.pid}\n`);
     log({ kind: 'start', session: ctx.sessionManager.getSessionId() });
   });
   primary(new Proxy(pi, { get(target, key) {
@@ -51,6 +57,16 @@ export default function (pi: any) {
     parameters: pi.zod.object({}),
     async execute(_id: any, _params: any, _signal: any, _update: any, context: any) {
       const ctx = wrap(context);
+      if (earlierOwner) {
+        log({ kind: 'takeover-before', markerExists: existsSync(`${root}/state/.omp-extension-loaded`), previousPid: earlierOwner.pid, pid: process.pid });
+        const exited = once(earlierOwner, 'exit');
+        earlierOwner.stdin!.end();
+        await exited;
+        earlierOwner = undefined;
+        const acquired = spawnSync(`${root}/bin/fm-lock.sh`, [], { encoding: 'utf8' });
+        log({ kind: 'takeover-acquired', status: acquired.status, lock: readFileSync(`${root}/state/.lock`, 'utf8').trim(), pid: process.pid, output: acquired.stdout + acquired.stderr });
+        if (acquired.status !== 0) throw new Error(acquired.stderr);
+      }
       if (mode === 'draft') {
         await new Promise<void>(resolve => {
           pendingDraft = () => { pendingDraft = undefined; resolve(); };
@@ -61,6 +77,9 @@ export default function (pi: any) {
       if (mode === 'blank') ctx.ui.setEditorText('\n \t\n');
       const editor = ctx.ui.getEditorText();
       const prepared = await reset.execute('native-prepare', { action: 'prepare' }, undefined, undefined, ctx);
+      if (mode === 'takeover') {
+        log({ kind: prepared.isError ? 'takeover-refused' : 'takeover-proof', marker: existsSync(`${root}/state/.omp-extension-loaded`) ? readFileSync(`${root}/state/.omp-extension-loaded`, 'utf8') : null });
+      }
       log({ kind: 'prepared', editor, error: prepared.isError ?? false, reason: prepared.isError ? prepared.content[0]?.text : undefined });
       if (mode === 'stale') {
         log({ kind: 'stale-preserved', editor: ctx.ui.getEditorText(), error: prepared.isError ?? false });

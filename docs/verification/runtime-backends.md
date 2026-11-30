@@ -254,10 +254,12 @@ ok - omp/19.4.0 Herdr reset normal: two automatic resets acknowledged; sessions 
 ok - omp/19.4.0 Herdr reset blank: two automatic resets acknowledged; sessions seeded once each; editor empty
 ok - omp/19.4.0 Herdr reset draft: typed draft refused and preserved
 ok - omp/19.4.0 Herdr reset stale: outdated loaded extension refused before transport; empty editor preserved
+ok - omp/19.4.0 Herdr reset takeover: two automatic resets acknowledged; sessions seeded once each; editor empty
 ```
 
 The blank case read `"\n \t\n"` from the real editor before normalization; the draft case inserted text through Herdr without Enter and observed its exact preservation after preparation refused.
 The stale case changed the extension on disk after loading it, then verified that preparation refused without a handoff or submit attempt.
+The takeover case loaded under another live owner, observed the skipped marker, let that owner exit, acquired the same native omp process through `bin/fm-lock.sh`, and verified refreshed proof before two resets.
 `bin/fm-omp-reset-submit.sh` owns loaded-extension identity enforcement; startup uses the same shared identity functions.
 The fixture uses the real watcher, prepare, ready, registered command, session switches and budget report, with injected 60% context usage and a fixture stow receipt; it does not establish the semantic completeness of a stow over real history or execute the replacement session's ordinary startup protocol.
 The executable must retain its `omp` name for Herdr to register the expected native identity; a downloaded executable named differently produced `agent_not_found` and correctly refused an otherwise empty captured composer.
