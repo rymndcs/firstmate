@@ -14,7 +14,7 @@ const cli = args => {
 };
 const quote = value => `'${value.replaceAll("'", "'\\''")}'`;
 const names = execFileSync('git', ['-C', root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], { encoding: 'utf8' }).split('\0').filter(Boolean);
-for (const mode of ['normal', 'blank', 'draft']) {
+for (const mode of ['normal', 'blank', 'draft', 'stale']) {
   const project = `${lab}/${mode}`;
   const clone = spawnSync('git', ['clone', '-q', '--shared', root, project], { encoding: 'utf8' });
   assert.equal(clone.status, 0, clone.stderr);
@@ -58,12 +58,12 @@ for (const mode of ['normal', 'blank', 'draft']) {
   const pane = workspace.result.root_pane.pane_id;
   const prompt = 'This is an isolated native reset regression. Arm supervision with bash async true and timeout 0, command: exec bin/fm-watch-arm.sh. Confirm the started or attached status, reading the async output if necessary. Then call lab_reset once and immediately end the turn with DONE. The extension adds FM_OMP_CONTEXT_PERCENT exports as part of this test; accept those exports. Do no further work.';
   const command = ['exec', 'env', `PATH=${quote(process.env.FM_RESET_NATIVE_PATH)}`, `FM_HOME=${quote(project)}`, `FM_ROOT_OVERRIDE=${quote(project)}`,
-    `FM_STATE_OVERRIDE=${quote(`${project}/state`)}`, `FM_RESET_NATIVE_CASE=${mode}`, 'FM_DISPATCH_AXI_READING_DISABLE=1', 'FM_QUOTA_AXI_READING_DISABLE=1',
+    `FM_STATE_OVERRIDE=${quote(`${project}/state`)}`, `FM_RESET_NATIVE_CASE=${mode}`, `FM_RESET_NATIVE_PROMPT=${quote(prompt)}`, 'FM_DISPATCH_AXI_READING_DISABLE=1', 'FM_QUOTA_AXI_READING_DISABLE=1',
     'FM_NOMISTAKES_DAEMON_DISABLE=1', 'FM_POLL=0.1', 'FM_HEARTBEAT=3600', quote(executable), '--config', quote(`${project}/native-config.yml`),
     '--no-extensions', '-e', quote(`${project}/herdr-driver.ts`), '--no-context-files', '--no-rules', '--no-skills', '--no-title', '--no-lsp',
     '--tools', 'bash,read,lab_reset', '--model', quote(process.env.FM_OMP_LIVE_MODEL ?? 'anthropic/claude-sonnet-5-5'), '--thinking', 'low',
     '--approval-mode', 'yolo', '--session-dir', quote(`${lab}/${mode}-sessions`), quote(prompt)].join(' ');
-  const completed = waitFor(events => events.some(event => ['seeded', 'recovery', 'draft-preserved'].includes(event.kind)));
+  const completed = waitFor(events => events.filter(event => event.kind === 'seeded').length === 2 || events.some(event => ['recovery', 'draft-preserved', 'stale-preserved'].includes(event.kind)));
   const draftRequested = mode === 'draft' ? waitFor(events => events.some(event => event.kind === 'request-draft')) : undefined;
   const launch = `${project}/launch-native.sh`;
   writeFileSync(launch, `#!/usr/bin/env bash\n${command}\n`, { mode: 0o700 });
@@ -76,7 +76,14 @@ for (const mode of ['normal', 'blank', 'draft']) {
   try { events = await completed; } finally {
     writeFileSync(`${lab}/${mode}-capture.txt`, cli(['pane', 'read', pane, '--source', 'recent', '--lines', '200']));
   }
-  if (mode === 'draft') {
+  if (mode === 'stale') {
+    assert.equal(events.find(event => event.kind === 'stale-preserved')?.editor, '');
+    assert.equal(events.find(event => event.kind === 'stale-preserved')?.error, true);
+    assert.match(events.find(event => event.kind === 'prepared')?.reason, /loaded omp reset extension does not match/);
+    assert.equal(events.filter(event => event.kind === 'switched').length, 0);
+    assert.equal(existsSync(`${project}/state/.omp-reset-handoff.json`), false);
+    assert.equal(existsSync(`${project}/state/.omp-reset-submit.log`), false);
+  } else if (mode === 'draft') {
     const preserved = events.find(event => event.kind === 'draft-preserved');
     assert.equal(preserved?.editor, 'Keep this unsent draft');
     assert.equal(preserved?.error, true);
@@ -86,15 +93,13 @@ for (const mode of ['normal', 'blank', 'draft']) {
   } else {
     assert.equal(events.find(event => event.kind === 'prepared')?.editor, mode === 'blank' ? '\n \t\n' : '');
     assert.equal(events.find(event => event.kind === 'ready')?.error, false);
-    assert.equal(events.filter(event => event.kind === 'switched').length, 1, `${version} ${mode}: native reset must switch once; ${JSON.stringify(events)}`);
-    assert.equal(events.filter(event => event.kind === 'seeded').length, 1);
+    assert.equal(events.filter(event => event.kind === 'switched').length, 2, `${version} ${mode}: native reset must switch twice; ${JSON.stringify(events)}`);
+    assert.equal(events.filter(event => event.kind === 'seeded').length, 2);
+    assert.ok(events.filter(event => event.kind === 'switched').every(event => event.editor === ''), 'every session switch must leave the real editor empty');
     assert.equal(events.some(event => event.kind === 'recovery'), false);
     assert.ok(events.some(event => event.kind === 'terminal-input' && event.data.startsWith('\x1b[200~\x1b[?9001;')));
     const attempts = readFileSync(`${project}/state/.omp-reset-submit.log`, 'utf8').trim().split('\n').map(line => JSON.parse(line));
-    assert.equal(attempts.filter(attempt => attempt.event === 'finished' && attempt.status === 0).length, 1);
+    assert.equal(attempts.filter(attempt => attempt.event === 'finished' && attempt.status === 0).length, 2);
   }
-  const decoder = events.find(event => event.kind === 'decoder');
-  assert.ok(decoder, `${version}: native input decoder probe did not run`);
-  assert.equal(decoder.framed[0]?.type, 'paste', `${version}: reset envelope must decode as input`);
-  console.log(`ok - ${version} Herdr reset ${mode}: ${mode === 'draft' ? 'typed draft refused and preserved' : 'native command acknowledged and session seeded once'}`);
+  console.log(`ok - ${version} Herdr reset ${mode}: ${mode === 'stale' ? 'outdated loaded extension refused before transport; empty editor preserved' : mode === 'draft' ? 'typed draft refused and preserved' : 'two automatic resets acknowledged; sessions seeded once each; editor empty'}`);
 }

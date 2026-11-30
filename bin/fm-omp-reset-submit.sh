@@ -9,6 +9,9 @@
 # composer. recover-check retains ownership checks without requiring reset
 # permission, so an away takeover can still resume supervision.
 # A refused check or recover-check names its unmet condition on stderr.
+# Readiness and submission require the running extension marker's file hash and
+# PID to match this checkout and its session lock. A checkout update must never
+# send a new trigger format to an old listener; recovery remains available.
 # The private CSI trigger travels inside a bracketed paste so omp does not
 # swallow it as a terminal reply. It contains no Enter or draft text; the native
 # synchronous input listener alone admits the registered command and Enter.
@@ -45,6 +48,13 @@ main() {
   backend=$(discover_supervisor_backend) || refuse 'the primary pane terminal backend could not be found'
   case "$backend" in tmux|herdr) ;; *) refuse "the primary pane terminal backend $backend is unsupported" ;; esac
   [ "$1" != recover-check ] || exit 0
+  # shellcheck source=bin/fm-extension-loaded-lib.sh
+  . "$SCRIPT_DIR/fm-extension-loaded-lib.sh"
+  require_current_extension() {
+    pi_extension_loaded "$STATE/.omp-extension-loaded" "$(hash_file "$FM_ROOT/.omp/extensions/fm-primary-omp.ts" || printf '')" "$STATE/.lock" \
+      || refuse 'the loaded omp reset extension does not match this checkout; reload omp before preparing another reset'
+  }
+  require_current_extension
   # shellcheck source=bin/fm-supervision-lib.sh
   . "$SCRIPT_DIR/fm-supervision-lib.sh"
   reset_allowed() {
@@ -70,6 +80,7 @@ main() {
     trigger="$trigger;$((16#$part))"
   done
   trigger="$trigger"$'~\033[201~'
+  require_current_extension
   printf 'Submitting reset trigger: backend=%s target=%s composer=%s\n' "$backend" "$target" "$composer"
   fm_backend_source "$backend" || exit 1
   case "$backend" in

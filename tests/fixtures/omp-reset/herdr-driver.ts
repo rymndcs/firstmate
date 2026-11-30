@@ -1,6 +1,5 @@
 import { appendFileSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { decodeInput } from '@oh-my-pi/pi-tui/driver/input/decoder';
 import primary from './.omp/extensions/fm-primary-omp.ts';
 
 export default function (pi: any) {
@@ -9,6 +8,7 @@ export default function (pi: any) {
   const draft = 'Keep this unsent draft';
   const log = (event: any) => appendFileSync(`${root}/events.jsonl`, JSON.stringify({ timestamp: new Date().toISOString(), ...event }) + '\n');
   let reset: any;
+  let resetCount = 0;
   let pendingDraft: (() => void) | undefined;
   const wrap = (ctx: any) => new Proxy(ctx, { get(target, key) {
     if (key === 'getContextUsage') return () => ({ tokens: 60000, contextWindow: 100000, percent: 60 });
@@ -27,8 +27,6 @@ export default function (pi: any) {
   } });
   pi.on('session_start', (_event: any, ctx: any) => {
     writeFileSync(`${root}/state/.lock`, `${process.pid}\n`);
-    const raw = '\x1b[?9001;1;2;3;4;5;6;7;8~';
-    log({ kind: 'decoder', raw: decodeInput(raw), framed: decodeInput(`\x1b[200~${raw}\x1b[201~`) });
     log({ kind: 'start', session: ctx.sessionManager.getSessionId() });
   });
   primary(new Proxy(pi, { get(target, key) {
@@ -38,7 +36,10 @@ export default function (pi: any) {
     };
     if (key === 'on') return (event: string, handler: any) => target.on(event, (value: any, ctx: any) => handler(value, wrap(ctx)));
     if (key === 'sendMessage') return (message: any, options: any) => {
-      if (message.customType === 'firstmate-reset-start') log({ kind: 'seeded' });
+      if (message.customType === 'firstmate-reset-start') {
+        log({ kind: 'seeded' });
+        if (++resetCount === 1) return target.sendMessage({ ...message, content: process.env.FM_RESET_NATIVE_PROMPT! }, options);
+      }
       if (message.customType === 'firstmate-reset-recovery') log({ kind: 'recovery', content: message.content });
       if (/^firstmate-(sessionstart-nudge|reset-start|reset-recovery)$/.test(message.customType)) return;
       return target.sendMessage(message, options);
@@ -56,10 +57,15 @@ export default function (pi: any) {
           log({ kind: 'request-draft' });
         });
       }
+      if (mode === 'stale') appendFileSync(`${root}/.omp/extensions/fm-primary-omp.ts`, '\n');
       if (mode === 'blank') ctx.ui.setEditorText('\n \t\n');
       const editor = ctx.ui.getEditorText();
       const prepared = await reset.execute('native-prepare', { action: 'prepare' }, undefined, undefined, ctx);
-      log({ kind: 'prepared', editor, error: prepared.isError ?? false });
+      log({ kind: 'prepared', editor, error: prepared.isError ?? false, reason: prepared.isError ? prepared.content[0]?.text : undefined });
+      if (mode === 'stale') {
+        log({ kind: 'stale-preserved', editor: ctx.ui.getEditorText(), error: prepared.isError ?? false });
+        return prepared;
+      }
       if (mode === 'draft') {
         log({ kind: 'draft-preserved', editor: ctx.ui.getEditorText(), error: prepared.isError ?? false, nonce: prepared.details.nonce });
         return prepared;
@@ -80,5 +86,5 @@ export default function (pi: any) {
       return result;
     },
   });
-  pi.on('session_switch', (_event: any, ctx: any) => log({ kind: 'switched', session: ctx.sessionManager.getSessionId() }));
+  pi.on('session_switch', (_event: any, ctx: any) => log({ kind: 'switched', session: ctx.sessionManager.getSessionId(), editor: ctx.ui.getEditorText() }));
 }

@@ -238,8 +238,8 @@ Other primary harnesses keep their existing reset behavior.
 
 #### Native Herdr reset transport
 
-I verified omp 19.2.1 with Herdr 0.9.5 protocol 22 on macOS aarch64 on 2026-11-30.
-The native decoder classified the bare private CSI trigger as a terminal reply, yielding no input event; the bracketed trigger decoded as one paste and reached the synchronous reset listener.
+I verified omp 19.4.0 with Herdr 0.9.5 protocol 22 on macOS aarch64 on 2026-12-01.
+The framed trigger reached the synchronous reset listener without an external Enter.
 The refresh command uses isolated named Herdr sessions and a complete source snapshot:
 
 ```sh
@@ -250,16 +250,19 @@ FM_OMP_RESET_LIVE=1 FM_OMP_RESET_HERDR_LIVE=1 \
 Observed output:
 
 ```text
-ok - omp/19.2.1 Herdr reset normal: native command acknowledged and session seeded once
-ok - omp/19.2.1 Herdr reset blank: native command acknowledged and session seeded once
-ok - omp/19.2.1 Herdr reset draft: typed draft refused and preserved
+ok - omp/19.4.0 Herdr reset normal: two automatic resets acknowledged; sessions seeded once each; editor empty
+ok - omp/19.4.0 Herdr reset blank: two automatic resets acknowledged; sessions seeded once each; editor empty
+ok - omp/19.4.0 Herdr reset draft: typed draft refused and preserved
+ok - omp/19.4.0 Herdr reset stale: outdated loaded extension refused before transport; empty editor preserved
 ```
 
 The blank case read `"\n \t\n"` from the real editor before normalization; the draft case inserted text through Herdr without Enter and observed its exact preservation after preparation refused.
-The fixture uses the real watcher, prepare, ready, registered command, session switch, and budget report, with injected high context usage and a fixture stow receipt; it does not establish the semantic completeness of a stow over real history.
+The stale case changed the extension on disk after loading it, then verified that preparation refused without a handoff or submit attempt.
+`bin/fm-omp-reset-submit.sh` owns loaded-extension identity enforcement; startup uses the same shared identity functions.
+The fixture uses the real watcher, prepare, ready, registered command, session switches and budget report, with injected 60% context usage and a fixture stow receipt; it does not establish the semantic completeness of a stow over real history or execute the replacement session's ordinary startup protocol.
 The executable must retain its `omp` name for Herdr to register the expected native identity; a downloaded executable named differently produced `agent_not_found` and correctly refused an otherwise empty captured composer.
 `tests/fixtures/omp-reset/herdr-empty.ansi` retains the two composer rows from that capture, and the portable submit test verifies both the missing-identity refusal and the idle-identity classification.
-The tmux transport is covered by the portable byte-exact trigger test; this run does not refresh the historical native tmux proof above.
+The tmux transport is covered by the portable byte-exact trigger and loaded-extension identity tests; this run does not refresh the historical native tmux proof above.
 
 ### Cleanup endpoint identity
 
