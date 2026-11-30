@@ -141,6 +141,7 @@ function registerWatchReset(pi: ExtensionAPI, root: string, home: string, state:
   const sessionId = (ctx: ExtensionContext) => ctx.sessionManager.getSessionId();
   const main = (ctx: ExtensionContext) => ctx?.agent?.kind === "main" && ctx.mode === "tui";
   const checkRefusal = () => {
+    markLoaded();
     const result = spawnSync(`${root}/bin/fm-omp-reset-submit.sh`, ["check", String(process.pid)], { env, encoding: "utf8" });
     if (result.status === 0) return undefined;
     return result.stderr?.trim().split("\n").at(-1) || "the primary ownership check failed";

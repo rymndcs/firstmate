@@ -33,6 +33,10 @@ capture='$ '
 SH
 git init -q "$LAB/root"
 touch "$LAB/root/AGENTS.md"
+mkdir -p "$LAB/root/.omp/extensions"
+cp "$ROOT/.omp/extensions/fm-primary-omp.ts" "$LAB/root/.omp/extensions/"
+extension_version=$(perl -MDigest::SHA=sha256_hex -0777 -ne 'print "sha256:", sha256_hex($_)' "$LAB/root/.omp/extensions/fm-primary-omp.ts")
+printf '%s\n%s\n' "$extension_version" "$$" > "$LAB/home/state/.omp-extension-loaded"
 printf '%s\n' "$$" > "$LAB/home/state/.lock"
 cat > "$LAB/fakebin/tmux" <<'SH'
 #!/usr/bin/env bash
@@ -46,6 +50,7 @@ case "$1" in
         flag) touch "$FM_STATE_OVERRIDE/.afk" ;;
         owner) printf 'none\t-\tomp\n' > "$FM_STATE_OVERRIDE/.afk-daemon-terminal" ;;
         hold) touch "$FM_STATE_OVERRIDE/.captain-hold" ;;
+        extension) printf '\n' >> "$FM_ROOT_OVERRIDE/.omp/extensions/fm-primary-omp.ts" ;;
       esac
     fi
     mode=$(cat "$PROBE/mode")
@@ -84,6 +89,18 @@ check_refuses() {
   if err=$("$@" check "$$" 2>&1 >/dev/null); then fail "$message"; fi
   assert_contains "$err" "$reason" "$message: the refusal must name its unmet condition"
 }
+for loaded in missing outdated foreign; do
+  case "$loaded" in
+    missing) rm -f "${LAB:?}/home/state/.omp-extension-loaded" ;;
+    outdated) printf 'sha256:0000000000000000000000000000000000000000000000000000000000000000\n%s\n' "$$" > "$LAB/home/state/.omp-extension-loaded" ;;
+    foreign) printf '%s\n1\n' "$extension_version" > "$LAB/home/state/.omp-extension-loaded" ;;
+  esac
+  check_refuses 'loaded omp reset extension does not match' "$loaded receiver permitted readiness" "$HELPER"
+  "$HELPER" recover-check "$$" || fail "$loaded receiver suppressed owned supervision recovery"
+  if "$HELPER" submit 12345678-1234-1234-1234-123456789abc "$$"; then fail "$loaded receiver permitted trigger submission"; fi
+  [ ! -e "$LAB/sent" ] || fail "$loaded receiver left trigger bytes in the composer"
+done
+printf '%s\n%s\n' "$extension_version" "$$" > "$LAB/home/state/.omp-extension-loaded"
 for signal in flag owner; do
   if [ "$signal" = flag ]; then
     touch "$LAB/home/state/.afk"
@@ -107,10 +124,14 @@ for mode in draft unknown; do
   [ ! -e "$LAB/sent" ] || fail "transport typed into $mode composer"
 done
 echo empty > "$LAB/mode"
-for signal in flag owner hold; do
+for signal in flag owner hold extension; do
   echo "$signal" > "$LAB/takeover"
   if "$HELPER" submit 12345678-1234-1234-1234-123456789abc "$$"; then fail "$signal takeover during composer inspection permitted transport"; fi
   [ ! -e "$LAB/sent" ] || fail "$signal takeover typed a trigger"
+  if [ "$signal" = extension ]; then
+    extension_version=$(perl -MDigest::SHA=sha256_hex -0777 -ne 'print "sha256:", sha256_hex($_)' "$LAB/root/.omp/extensions/fm-primary-omp.ts")
+    printf '%s\n%s\n' "$extension_version" "$$" > "$LAB/home/state/.omp-extension-loaded"
+  fi
   [ "$signal" = hold ] || "$HELPER" recover-check "$$" || fail 'takeover suppressed continuation'
   rm -f "${LAB:?}/takeover" "${LAB:?}/home/state/.afk" "${LAB:?}/home/state/.afk-daemon-terminal" "${LAB:?}/home/state/.captain-hold"
 done

@@ -93,6 +93,22 @@ mkfifo "$LAB/state/submit-resume"
 mkdir -p "$LAB/.agents/skills/stow"
 cp "$ROOT/.agents/skills/stow/SKILL.md" "$LAB/.agents/skills/stow/"
 chmod +x "$LAB"/bin/*.sh
+if [ -z "${FM_RESET_REGRESSION:-}" ] || [[ "$FM_RESET_REGRESSION" = ownership-* ]]; then
+  for kind in matching stale foreign; do
+    [ -z "${FM_RESET_REGRESSION:-}" ] || [ "$FM_RESET_REGRESSION" = "ownership-$kind" ] || continue
+    ownership="$LAB/ownership-$kind"
+    mkdir -p "$ownership/.omp/extensions" "$ownership/state"
+    cp "${FM_RESET_EXTENSION:-$ROOT/.omp/extensions/fm-primary-omp.ts}" "$ownership/.omp/extensions/fm-primary-omp.ts"
+    cp "$ROOT/AGENTS.md" "$ownership/"
+    ln -s "$ROOT/bin" "$ownership/bin"
+    ln -s "$ROOT/.agents" "$ownership/.agents"
+    git init -q "$ownership"
+    FM_HOME="$ownership" FM_ROOT_OVERRIDE="$ownership" FM_STATE_OVERRIDE="$ownership/state" \
+      bash -c 'exec -a omp node --experimental-strip-types "$1" "$2"' _ \
+      "$ROOT/tests/fixtures/omp-reset/ownership.mjs" "$kind"
+  done
+  [ -z "${FM_RESET_REGRESSION:-}" ] || exit 0
+fi
 if [ -n "${FM_RESET_REGRESSION:-}" ]; then
   FM_HOME="$LAB" FM_STATE_OVERRIDE="$LAB/state" node --experimental-strip-types "$ROOT/tests/fixtures/omp-reset/regressions.mjs" "$FM_RESET_REGRESSION"
   exit
