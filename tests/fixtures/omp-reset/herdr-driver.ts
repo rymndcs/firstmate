@@ -1,0 +1,84 @@
+import { appendFileSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { decodeInput } from '@oh-my-pi/pi-tui/driver/input/decoder';
+import primary from './.omp/extensions/fm-primary-omp.ts';
+
+export default function (pi: any) {
+  const root = process.cwd();
+  const mode = process.env.FM_RESET_NATIVE_CASE;
+  const draft = 'Keep this unsent draft';
+  const log = (event: any) => appendFileSync(`${root}/events.jsonl`, JSON.stringify({ timestamp: new Date().toISOString(), ...event }) + '\n');
+  let reset: any;
+  let pendingDraft: (() => void) | undefined;
+  const wrap = (ctx: any) => new Proxy(ctx, { get(target, key) {
+    if (key === 'getContextUsage') return () => ({ tokens: 60000, contextWindow: 100000, percent: 60 });
+    if (key === 'ui') return new Proxy(target.ui, { get(ui, property) {
+      if (property === 'onTerminalInput') return (handler: any) => ui.onTerminalInput((data: string) => {
+        log({ kind: 'terminal-input', data });
+        const result = handler(data);
+        if (pendingDraft) ctx.setTimeout(() => {
+          if (ctx.ui.getEditorText() === draft) pendingDraft?.();
+        }, 0);
+        return result;
+      });
+      return Reflect.get(ui, property);
+    } });
+    return Reflect.get(target, key);
+  } });
+  pi.on('session_start', (_event: any, ctx: any) => {
+    writeFileSync(`${root}/state/.lock`, `${process.pid}\n`);
+    const raw = '\x1b[?9001;1;2;3;4;5;6;7;8~';
+    log({ kind: 'decoder', raw: decodeInput(raw), framed: decodeInput(`\x1b[200~${raw}\x1b[201~`) });
+    log({ kind: 'start', session: ctx.sessionManager.getSessionId() });
+  });
+  primary(new Proxy(pi, { get(target, key) {
+    if (key === 'registerTool') return (tool: any) => {
+      if (tool.name === 'firstmate_watch_reset') reset = tool;
+      return target.registerTool(tool);
+    };
+    if (key === 'on') return (event: string, handler: any) => target.on(event, (value: any, ctx: any) => handler(value, wrap(ctx)));
+    if (key === 'sendMessage') return (message: any, options: any) => {
+      if (message.customType === 'firstmate-reset-start') log({ kind: 'seeded' });
+      if (message.customType === 'firstmate-reset-recovery') log({ kind: 'recovery', content: message.content });
+      if (/^firstmate-(sessionstart-nudge|reset-start|reset-recovery)$/.test(message.customType)) return;
+      return target.sendMessage(message, options);
+    };
+    return Reflect.get(target, key);
+  } }));
+  pi.registerTool({
+    name: 'lab_reset', label: 'Exercise native reset', description: 'Prepare and ready the real reset after the watcher has confirmed its arm.',
+    parameters: pi.zod.object({}),
+    async execute(_id: any, _params: any, _signal: any, _update: any, context: any) {
+      const ctx = wrap(context);
+      if (mode === 'draft') {
+        await new Promise<void>(resolve => {
+          pendingDraft = () => { pendingDraft = undefined; resolve(); };
+          log({ kind: 'request-draft' });
+        });
+      }
+      if (mode === 'blank') ctx.ui.setEditorText('\n \t\n');
+      const editor = ctx.ui.getEditorText();
+      const prepared = await reset.execute('native-prepare', { action: 'prepare' }, undefined, undefined, ctx);
+      log({ kind: 'prepared', editor, error: prepared.isError ?? false });
+      if (mode === 'draft') {
+        log({ kind: 'draft-preserved', editor: ctx.ui.getEditorText(), error: prepared.isError ?? false, nonce: prepared.details.nonce });
+        return prepared;
+      }
+      if (prepared.isError) return prepared;
+      const measured = spawnSync(`${root}/bin/fm-startup-memory-budget.sh`, ['report'], { encoding: 'utf8' });
+      if (measured.status !== 0) throw new Error(measured.stderr);
+      const field = (name: string) => measured.stdout.match(new RegExp(`^${name}=(.+)$`, 'm'))?.[1];
+      const receipt = {
+        effectiveBudgetTokens: field('effective_budget_tokens'), totalTokensBefore: field('total_estimated_tokens'), totalTokensAfter: field('total_estimated_tokens'),
+        actions: { 'data/captain.md': 'unchanged', 'data/captain-shared.md': 'unchanged', 'data/learnings.md': 'unchanged' },
+      };
+      const result = await reset.execute('native-ready', {
+        action: 'ready', nonce: prepared.details.nonce, stowComplete: true, onlyKeepingWatch: true, pendingQuestionsRecorded: true,
+        stowReceipt: receipt, handoff: 'Native reset regression: no outstanding work or unanswered questions.',
+      }, undefined, undefined, ctx);
+      log({ kind: 'ready', error: result.isError ?? false });
+      return result;
+    },
+  });
+  pi.on('session_switch', (_event: any, ctx: any) => log({ kind: 'switched', session: ctx.sessionManager.getSessionId() }));
+}

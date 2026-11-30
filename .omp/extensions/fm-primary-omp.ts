@@ -127,7 +127,7 @@ type Request = {
 };
 
 function resetTrigger(nonce: string): string {
-  return `\x1b[?9001;${nonce.replaceAll("-", "").match(/.{4}/g)!.map(part => parseInt(part, 16)).join(";")}~`;
+  return `\x1b[200~\x1b[?9001;${nonce.replaceAll("-", "").match(/.{4}/g)!.map(part => parseInt(part, 16)).join(";")}~\x1b[201~`;
 }
 
 function registerWatchReset(pi: ExtensionAPI, root: string, home: string, state: string) {
@@ -161,7 +161,7 @@ function registerWatchReset(pi: ExtensionAPI, root: string, home: string, state:
     const ownership = checkRefusal();
     if (ownership) return ownership;
     if (ctx.hasPendingMessages()) return "input is queued for this session; handle it first";
-    if (ctx.ui.getEditorText() !== "") return "the composer holds a draft; handle it first";
+    if (ctx.ui.getEditorText().trim() !== "") return "the composer holds a draft; handle it first";
     const jobs = ctx.getAsyncJobSnapshot();
     if (jobs === null) return undefined;
     const others = jobs.running.filter(job => !armedJobs.has(job.id)).map(job => job.id);
@@ -225,7 +225,8 @@ function registerWatchReset(pi: ExtensionAPI, root: string, home: string, state:
   function listen(ctx: ExtensionContext) {
     removeInputListener?.();
     removeInputListener = ctx.ui.onTerminalInput((data) => {
-      if (/^\x1b\[\?9001;[0-9;]+~$/.test(data)) {
+      const payload = data.startsWith("\x1b[200~") && data.endsWith("\x1b[201~") ? data.slice(6, -6) : data;
+      if (/^\x1b\[\?9001;[0-9;]+~$/.test(payload)) {
         const ready = attempt;
         if (!ready || data !== resetTrigger(ready.nonce) || ready.resolved) return { consume: true };
         if (request !== ready || !valid(ctx) || !ctx.isIdle()) {
@@ -256,6 +257,7 @@ function registerWatchReset(pi: ExtensionAPI, root: string, home: string, state:
         ctx.setTimeout(submit, 100);
         return;
       }
+      if (ctx.ui.getEditorText() !== "") ctx.ui.setEditorText("");
       ready.submitting = true;
       const status = await new Promise<number>((done) => {
         const child = spawn(`${root}/bin/fm-omp-reset-submit.sh`, ["submit", ready.nonce, String(process.pid)], { env, stdio: "ignore" });

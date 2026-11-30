@@ -8,13 +8,53 @@ if [ "${FM_OMP_RESET_LIVE:-0}" != 1 ]; then
   exit 0
 fi
 command -v omp >/dev/null || fail 'omp not installed'
-command -v tmux >/dev/null || fail 'tmux not installed'
-OMP_BIN=$(realpath "$(command -v omp)")
+OMP_BIN=$(realpath "${FM_OMP_RESET_EXECUTABLE:-$(command -v omp)}")
 OMP_VERSION=$("$OMP_BIN" --version) || fail 'could not read omp version'
 [ -n "$OMP_VERSION" ] || fail 'omp version is empty'
 LAB=$(fm_test_tmproot fm-omp-reset-live)
 FM_TEST_CLEANUP_DIRS+=("$LAB")
 if [ -n "${FM_OMP_RESET_TEMP_REGISTRY:-}" ]; then printf '%s\n' "$LAB" >> "$FM_OMP_RESET_TEMP_REGISTRY"; fi
+if [ "${FM_OMP_RESET_HERDR_LIVE:-0}" = 1 ]; then
+  command -v herdr >/dev/null || fail 'herdr not installed'
+  export HERDR_LAB_HELPER=${HERDR_LAB_HELPER:-$ROOT/bin/fm-herdr-lab.sh}
+  HERDR_LAB_SESSION=$("$HERDR_LAB_HELPER" name omp-reset)
+  export HERDR_LAB_SESSION FM_HERDR_LAB_STATE_DIR="$LAB/herdr-state"
+  HERDR_ORIGINAL_PATH=$PATH
+  export HERDR_ORIGINAL_PATH
+  # shellcheck disable=SC2329 # Registered by the EXIT trap.
+  cleanup_herdr() {
+    local status=$?
+    env PATH="$HERDR_ORIGINAL_PATH" "$HERDR_LAB_HELPER" teardown "$HERDR_LAB_SESSION" || status=1
+    if [ -n "${FM_OMP_RESET_EVIDENCE:-}" ]; then
+      mkdir -p "$FM_OMP_RESET_EVIDENCE"
+      cp -R "$LAB"/. "$FM_OMP_RESET_EVIDENCE"/
+    fi
+    fm_test_cleanup
+    exit "$status"
+  }
+  trap cleanup_herdr EXIT
+  "$HERDR_LAB_HELPER" provision "$HERDR_LAB_SESSION"
+  mkdir -p "$LAB/shim"
+  cat > "$LAB/shim/herdr" <<'SH'
+#!/usr/bin/env node
+const {spawnSync} = require('node:child_process');
+const {appendFileSync} = require('node:fs');
+const args = process.argv.slice(2);
+if (args.at(-2) === '--session' && args.at(-1) === process.env.HERDR_LAB_SESSION) args.splice(-2);
+const result = spawnSync(process.env.HERDR_LAB_HELPER, ['run',process.env.HERDR_LAB_SESSION,...args], {
+  encoding:'utf8',env:{...process.env,PATH:process.env.HERDR_ORIGINAL_PATH},
+});
+appendFileSync(`${process.env.FM_HOME}/transport.jsonl`,JSON.stringify({timestamp:new Date().toISOString(),args,status:result.status,stdout:result.stdout,stderr:result.stderr})+'\n');
+process.stdout.write(result.stdout ?? '');
+process.stderr.write(result.stderr ?? '');
+process.exit(result.status ?? 1);
+SH
+  chmod +x "$LAB/shim/herdr"
+  export FM_RESET_NATIVE_PATH="$LAB/shim:$PATH" FM_OMP_RESET_EXECUTABLE="$OMP_BIN" FM_OMP_RESET_VERSION="$OMP_VERSION"
+  node "$ROOT/tests/fixtures/omp-reset/herdr-native.mjs" "$ROOT" "$LAB"
+  exit
+fi
+command -v tmux >/dev/null || fail 'tmux not installed'
 SOCKET="fm-omp-reset-$$"
 TMUX_BIN=$(command -v tmux)
 export FM_OMP_RESET_EXECUTABLE="$OMP_BIN"
