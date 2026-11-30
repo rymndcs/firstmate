@@ -74,7 +74,7 @@ main() {
   fm_backend_source "$backend" || exit 1
   case "$backend" in
     tmux) fm_backend_tmux_send_literal "$target" "$trigger" ;;
-    herdr) fm_backend_herdr_send_literal "$target" "$trigger" ;;
+    herdr) fm_backend_herdr_send_literal "$target" "$trigger" --preserve-output ;;
   esac
 }
 if [ "$1" != submit ]; then

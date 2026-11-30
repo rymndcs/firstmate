@@ -7,6 +7,7 @@ LAB=$(fm_test_tmproot fm-omp-reset-submit)
 FM_TEST_CLEANUP_DIRS+=("$LAB")
 trap fm_test_cleanup EXIT
 mkdir -p "$LAB/home/state" "$LAB/root/bin" "$LAB/fakebin" "$LAB/helper-bin"
+ln -s "$ROOT/bin" "$LAB/bin"
 for owner in "$ROOT"/bin/*; do
   [ "${owner##*/}" = fm-omp-reset-submit.sh ] || ln -s "$owner" "$LAB/helper-bin/${owner##*/}"
 done
@@ -143,6 +144,84 @@ jq -es '
   all($finished[]; .attempt as $attempt |
     any($events[]; .event == "started" and .attempt == $attempt))
 ' "$LAB/home/state/.omp-reset-submit.log" >/dev/null || fail 'attempt log must retain timestamps, separate attempts, refusal output and exact statuses'
+cat > "$LAB/fakebin/herdr" <<'PYHERDR'
+#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+args = sys.argv[1:]
+assert args[-2:] == ["--session", "fm-lab-review-herdr-output"], args
+probe = Path(os.environ["PROBE"])
+with (probe / "herdr-calls.jsonl").open("a") as calls:
+    calls.write(json.dumps(args) + "\n")
+if args[:2] == ["status", "--json"]:
+    print(json.dumps({"server": {"running": True}, "client": {"protocol": 22, "version": "0.9.5"}}))
+elif args[:2] == ["pane", "get"]:
+    print(json.dumps({"result": {"pane": {"pane_id": "w1:p1"}}}))
+elif args[:2] == ["pane", "read"]:
+    mode = (probe / "mode").read_text().strip()
+    if mode == "draft":
+        print("╭── omp ─╮\n╰─ real draft ─╯")
+    else:
+        sys.stdout.write(Path(os.environ["HERDR_STUB_CAPTURE"]).read_text())
+elif args[:2] == ["agent", "get"]:
+    mode = (probe / "mode").read_text().strip()
+    print(json.dumps({"result": {"agent": {"agent": "omp" if mode != "unknown" else "shell", "agent_status": "idle"}}}))
+elif args[:2] == ["pane", "send-text"]:
+    (probe / "herdr-trigger").write_text(args[3])
+    print("HERDR_TRANSPORT_STDOUT_WITNESS")
+    print("HERDR_TRANSPORT_STDERR_WITNESS: injected pane send failure", file=sys.stderr)
+    sys.exit(7 if (probe / "mode").read_text().strip() == "transport-failure" else 0)
+else:
+    raise AssertionError(args)
+PYHERDR
+chmod +x "$LAB/fakebin/herdr"
+export HERDR_STUB_CAPTURE="$ROOT/tests/fixtures/omp-reset/herdr-empty.ansi"
+export FM_SUPERVISOR_TARGET='fm-lab-review-herdr-output:w1:p1' FM_SUPERVISOR_BACKEND=herdr
+echo transport-failure > "$LAB/mode"
+rc=0
+"$HELPER" submit 12345678-1234-1234-1234-123456789abc "$$" > "$LAB/herdr-helper.out" 2>&1 || rc=$?
+[ "$rc" -eq 7 ] || fail "Herdr submit must retain the exact transport exit status 7: rc=$rc output=$(cat "$LAB/herdr-helper.out")"
+for witness in HERDR_TRANSPORT_STDOUT_WITNESS HERDR_TRANSPORT_STDERR_WITNESS; do
+  assert_contains "$(cat "$LAB/herdr-helper.out")" "$witness" 'Herdr submit must expose both send diagnostic streams'
+  jq -es --arg witness "$witness" 'last | .status == 7 and (.output | contains($witness))' \
+    "$LAB/home/state/.omp-reset-submit.log" >/dev/null || fail 'Herdr finished attempt must retain both send diagnostic streams and status 7'
+done
+[ "$(cat "$LAB/herdr-trigger")" = "$(cat "$LAB/trigger")" ] || fail 'Herdr must send the same literal frame without external Enter'
+for mode in transport-failure empty; do
+  echo "$mode" > "$LAB/mode"
+  rc=0
+  bash -c '. "$1/bin/fm-backend.sh"; fm_backend_source herdr; fm_backend_herdr_send_literal "$FM_SUPERVISOR_TARGET" "literal"' \
+    _ "$ROOT" > "$LAB/herdr-quiet.out" 2> "$LAB/herdr-quiet.err" || rc=$?
+  if [ "$mode" = transport-failure ]; then expected=7; else expected=0; fi
+  [ "$rc" -eq "$expected" ] || fail 'default Herdr literal send must retain its exact status'
+  [ ! -s "$LAB/herdr-quiet.out" ] && [ ! -s "$LAB/herdr-quiet.err" ] || fail 'existing Herdr literal callers must remain silent'
+done
+echo transport-failure > "$LAB/mode"
+verdict=$(bash -c '. "$1/bin/fm-backend.sh"; fm_backend_send_text_submit herdr "$FM_SUPERVISOR_TARGET" literal 1 0 0' _ "$ROOT")
+[ "$verdict" = send-failed ] || fail 'Herdr send verdict must not contain transport output'
+echo empty > "$LAB/mode"
+"$HELPER" submit 12345678-1234-1234-1234-123456789abc "$$" || fail 'Herdr successful literal send must remain successful'
+jq -es 'last | .status == 0 and (.output | contains("HERDR_TRANSPORT_STDOUT_WITNESS")) and (.output | contains("HERDR_TRANSPORT_STDERR_WITNESS"))' \
+  "$LAB/home/state/.omp-reset-submit.log" >/dev/null || fail 'Herdr successful attempt must retain both streams and status 0'
+sends=$(jq -sc '[.[] | select(.[0:2] == ["pane", "send-text"])] | length' "$LAB/herdr-calls.jsonl")
+for condition in draft unknown hold away lock; do
+  echo empty > "$LAB/mode"
+  case "$condition" in
+    draft|unknown) echo "$condition" > "$LAB/mode" ;;
+    hold) touch "$LAB/home/state/.captain-hold" ;;
+    away) touch "$LAB/home/state/.afk" ;;
+    lock) printf '1\n' > "$LAB/home/state/.lock" ;;
+  esac
+  rc=0
+  "$HELPER" submit 12345678-1234-1234-1234-123456789abc "$$" || rc=$?
+  [ "$rc" -eq 1 ] || fail "Herdr $condition must refuse before transport"
+  jq -es 'last | .status == 1 and (.output | contains("HERDR_TRANSPORT_STDOUT_WITNESS") | not)' \
+    "$LAB/home/state/.omp-reset-submit.log" >/dev/null || fail 'Herdr refusal must log its status without a send witness'
+  [ "$(jq -sc '[.[] | select(.[0:2] == ["pane", "send-text"])] | length' "$LAB/herdr-calls.jsonl")" = "$sends" ] || fail "Herdr $condition refusal reached send-text"
+  rm -f "${LAB:?}/home/state/.captain-hold" "${LAB:?}/home/state/.afk"
+  printf '%s\n' "$$" > "$LAB/home/state/.lock"
+done
+export FM_SUPERVISOR_TARGET='%42' FM_SUPERVISOR_BACKEND=tmux
 echo empty > "$LAB/mode"
 fm_git_worktree "$LAB/task-repo" "$LAB/task" fm-task
 touch "$LAB/task/AGENTS.md"
