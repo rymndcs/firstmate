@@ -74,7 +74,7 @@ function assertOperational(message) {
   assert.equal(message.content, encoded.stdout, 'reset messages must retain the exact owned protocol bytes');
   assert.match(body.stdout, kind === 'watcher' ? /^Automatic reset deferred:/ : /^Run `bin\/fm-session-start.sh`/);
 }
-const frame = nonce => `\x1b[?9001;${nonce.replaceAll('-', '').match(/.{4}/g).map(x => parseInt(x, 16)).join(';')}~`;
+const frame = nonce => `\x1b[200~\x1b[?9001;${nonce.replaceAll('-', '').match(/.{4}/g).map(x => parseInt(x, 16)).join(';')}~\x1b[201~`;
 function input(data) {
   const result = terminalInput?.(data);
   if (result?.consume) return;
@@ -153,7 +153,16 @@ writeFileSync(`${home}/state/classifier-away/.afk`, '');
 assert.deepEqual(classify('I am back; please show the investigation results.'), ['', '', 'yes'], 'a real human return must remain unmarked and end away mode');
 await emit('session_start');
 const refusalText = result => result.content.map(x => x.text ?? '').join('\n');
-if (scenario.startsWith('arm-result-')) {
+if (scenario === 'blank-editor') {
+  await arm();
+  editor = '\n \t\n';
+  const n = await ready();
+  await runSubmit();
+  assert.equal(editor, '', 'visually blank lines must be normalized before the rendered transport check');
+  input(frame(n));
+  assert.deepEqual(submitted, [`/fm-reset ${n}`], 'blank multiline editor must reach the native reset command');
+  unlinkSync(`${home}/state/.omp-reset-handoff.json`);
+} else if (scenario.startsWith('arm-result-')) {
   const kind = scenario.slice('arm-result-'.length);
   const options = {
     valid: {}, attached: {status:'watcher: attached pid=42 (beacon 0s)'}, running: {keepRunning:true}, delivered: {keepRunning:true},
@@ -200,6 +209,7 @@ if (scenario.startsWith('arm-result-')) {
     away: /away mode is active/,
     queued: /input is queued/,
     draft: /composer holds a draft/,
+    'padded-draft': /composer holds a draft/,
     'foreign-job': /async job unrelated-job is still running and is not this session's confirmed watcher arm; leave it to the supervision protocol and prepare again at a later transition/,
     delivery: /async job result is still waiting for delivery/,
   }[kind];
@@ -209,11 +219,17 @@ if (scenario.startsWith('arm-result-')) {
   if (kind === 'away') writeFileSync(`${home}/state/.afk`, '');
   if (kind === 'queued') queued = true;
   if (kind === 'draft') editor = 'Wai';
+  if (kind === 'padded-draft') editor = '\n Keep my typed text \t\n';
   if (kind === 'foreign-job') jobs.running.push({id:'unrelated-job',type:'bash',command:'sleep 20'});
   if (kind === 'delivery') jobs.delivery.pendingJobIds = ['watcher'];
   const prepared = await call({action:'prepare'}, context);
   assert.equal(prepared.isError, true, `${scenario}: unmet readiness must refuse preparation`);
   assert.match(refusalText(prepared), named, `${scenario}: refusal must name its unmet condition`);
+  if (kind === 'padded-draft') {
+    assert.equal(editor, '\n Keep my typed text \t\n', 'draft refusal must retain every typed byte');
+    assert.equal(prepared.details.nonce, undefined);
+    assert.equal(timers.length, 0);
+  }
   if (kind === 'away') unlinkSync(`${home}/state/.afk`);
 } else if (scenario === 'two-running-arms' || scenario === 'two-running-arms-unconfirmed') {
   const command = 'exec bin/fm-watch-arm.sh';

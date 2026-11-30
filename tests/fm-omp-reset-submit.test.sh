@@ -12,6 +12,24 @@ for owner in "$ROOT"/bin/*; do
 done
 cp "${FM_RESET_HELPER_SOURCE:-$ROOT/bin/fm-omp-reset-submit.sh}" "$LAB/helper-bin/"
 HELPER="$LAB/helper-bin/fm-omp-reset-submit.sh"
+bash -s -- "$ROOT" <<'SH'
+set -eu
+. "$1/bin/fm-backend.sh"
+fm_backend_source herdr
+fm_backend_herdr_capture_ansi() { printf '%s\n' "$capture"; }
+fm_backend_herdr_agent_identity_raw() { printf '%s' "$fixture_identity"; }
+capture=$(cat "$1/tests/fixtures/omp-reset/herdr-empty.ansi")
+fixture_identity=''
+[ "$(FM_COMPOSER_HARNESS=omp fm_backend_composer_state herdr fm-lab-reset:w1:p1)" = unknown ] \
+  || { echo 'missing native identity must keep the captured composer unknown' >&2; exit 1; }
+fixture_identity=$'omp\tidle'
+[ "$(FM_COMPOSER_HARNESS=omp fm_backend_composer_state herdr fm-lab-reset:w1:p1)" = empty ] \
+  || { echo 'the captured empty omp composer must be accepted with a verified idle identity' >&2; exit 1; }
+capture=$'╭── omp ─╮\n╰─ real draft ─╯'
+[ "$(FM_COMPOSER_HARNESS=omp fm_backend_composer_state herdr fm-lab-reset:w1:p1)" = pending ]
+capture='$ '
+[ "$(FM_COMPOSER_HARNESS=omp fm_backend_composer_state herdr fm-lab-reset:w1:p1)" = unknown ]
+SH
 git init -q "$LAB/root"
 touch "$LAB/root/AGENTS.md"
 printf '%s\n' "$$" > "$LAB/home/state/.lock"
@@ -38,8 +56,14 @@ case "$1" in
     esac
     ;;
   send-keys)
+    if [ "$(cat "$PROBE/mode")" = transport-failure ]; then
+      printf 'transport stdout witness\n'
+      printf 'transport stderr witness\n' >&2
+      exit 7
+    fi
     printf '%s\n' "$*" >> "$PROBE/sent"
     if [ "$4" = -l ]; then
+      printf '%s' "$5" > "$PROBE/trigger"
       # Typing arrives after the empty capture, before the transport write.
       printf 'Wai%s' "$5" > "$PROBE/composer"
     elif [ "$4" = Enter ]; then
@@ -98,6 +122,28 @@ echo empty > "$LAB/mode"
 [ ! -e "$LAB/submitted" ] || fail 'transport submitted the interleaved Wai draft'
 [ "$(wc -l < "$LAB/sent" | tr -d ' ')" = 1 ] || fail 'expected one literal trigger and no external Enter'
 assert_contains "$(cat "$LAB/sent")" $'\033[?9001;4660;22136;4660;4660;4660;4660;22136;39612~' 'native trigger nonce was not encoded exactly'
+[ "$(cat "$LAB/trigger")" = $'\033[200~\033[?9001;4660;22136;4660;4660;4660;4660;22136;39612~\033[201~' ] \
+  || fail 'reset trigger must travel as a bracketed paste rather than a swallowed terminal reply'
+echo transport-failure > "$LAB/mode"
+rc=0
+"$HELPER" submit 12345678-1234-1234-1234-123456789abc "$$" || rc=$?
+[ "$rc" -eq 7 ] || fail 'submit must retain the transport exit status'
+[ -f "$LAB/home/state/.omp-reset-submit.log" ] || fail 'submit attempts must have a home state log'
+jq -es '
+  . as $events |
+  [.[] | select(.event == "finished")] as $finished |
+  ($finished | length) > 1 and
+  all(.[]; .timestamp | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")) and
+  ($finished | map(.attempt) | unique | length) == ($finished | length) and
+  any($finished[]; .status == 0) and
+  any($finished[]; .status == 1 and (.output | contains("composer"))) and
+  any($finished[]; .status == 7 and
+    (.output | contains("transport stdout witness")) and
+    (.output | contains("transport stderr witness"))) and
+  all($finished[]; .attempt as $attempt |
+    any($events[]; .event == "started" and .attempt == $attempt))
+' "$LAB/home/state/.omp-reset-submit.log" >/dev/null || fail 'attempt log must retain timestamps, separate attempts, refusal output and exact statuses'
+echo empty > "$LAB/mode"
 fm_git_worktree "$LAB/task-repo" "$LAB/task" fm-task
 touch "$LAB/task/AGENTS.md"
 mkdir -p "$LAB/task/bin"
