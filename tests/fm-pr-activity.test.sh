@@ -20,13 +20,38 @@ case "$*" in
     printf '%s|%s|%s\n' "$state" "$FM_TEST_MERGEABLE" "$FM_TEST_GH_AUTHOR" ;;
   *'--json state '*) printf '%s\n' "${FM_TEST_GH_RECHECK_STATE:-$FM_TEST_GH_STATE}" ;;
   *'api graphql '*)
-    number=
+    number= query=
     for arg in "$@"; do
-      case "$arg" in number=*) number=${arg#number=} ;; esac
+      case "$arg" in
+        number=*) number=${arg#number=} ;;
+        query=*) query=${arg#query=} ;;
+      esac
     done
     file="$FM_TEST_ACTIVITY/$number.threads"
     if [ -x "$file.sh" ]; then exec "$file.sh"; fi
-    if [ -f "$file" ]; then cat "$file"; else
+    if [ -f "$file" ]; then
+      perl -MJSON::PP -e '
+        my ($query, $file) = @ARGV;
+        open my $f, "<", $file or die $!;
+        my $raw = do { local $/; <$f> };
+        my $pages = eval { decode_json($raw) };
+        if (ref($pages) eq "ARRAY" && $query =~ /comments\s*\(\s*(first|last)\s*:\s*1\s*\)/) {
+          my $selection = $1;
+          for my $page (@$pages) {
+            my $threads = $page->{data}{repository}{pullRequest}{reviewThreads}{nodes};
+            next unless ref($threads) eq "ARRAY";
+            for my $thread (@$threads) {
+              my $comments = $thread->{comments}{nodes};
+              next unless ref($comments) eq "ARRAY" && @$comments;
+              @$comments = $selection eq "last" ? $comments->[-1] : $comments->[0];
+            }
+          }
+          print encode_json($pages);
+        } else {
+          print $raw;
+        }
+      ' "$query" "$file"
+    else
       printf '[{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}}]\n'
     fi ;;
   *'api '*)
@@ -183,10 +208,46 @@ HOOK
 set_threads() {
   printf '[{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[%s],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}}]\n' "$2" > "$FM_TEST_ACTIVITY/$1.threads"
 }
-thread() {
-  printf '{"id":"PRRT_%s","isResolved":%s,"comments":{"nodes":[{"databaseId":"%s","author":{"login":"%s"},"body":"%s","url":"%s","updatedAt":"2000-01-01T00:00:00Z","replyTo":null}]}}' \
-    "$1" "$2" "$3" "$4" "$5" "$6"
+thread_comment() {
+  printf '{"databaseId":"%s","author":{"login":"%s"},"body":"%s","url":"%s","updatedAt":"2000-01-01T00:00:00Z","replyTo":%s}' \
+    "$1" "$2" "$3" "$4" "${5:-null}"
 }
+thread_with_comments() {
+  printf '{"id":"PRRT_%s","isResolved":%s,"comments":{"nodes":[%s]}}' "$1" "$2" "$3"
+}
+thread() {
+  thread_with_comments "$1" "$2" "$(thread_comment "$3" "$4" "$5" "$6")"
+}
+test_thread_comment_selection() {
+  local FM_HOME="$PR_TMP/selection-home" FM_STATE_OVERRIDE="$PR_TMP/selection-home/state"
+  local FM_TEST_ACTIVITY="$PR_TMP/selection-activity"
+  local thread_url=https://github.com/owner/repo/pull/92 root answer followup final_answer out
+  export FM_HOME FM_STATE_OVERRIDE FM_TEST_ACTIVITY
+  mkdir -p "$FM_STATE_OVERRIDE" "$FM_TEST_ACTIVITY"
+  write_pr_task task-selection "project=$project"
+  "$PR_CODE/bin/fm-pr-check.sh" task-selection "$thread_url" > /dev/null 2>&1 || fail 'selection registration failed'
+  root=$(thread_comment 9200 josh 'Original reviewer finding' "$thread_url#discussion_r9200")
+  answer=$(thread_comment 9201 alice 'Author answered the finding' "$thread_url#discussion_r9201" '{"databaseId":"9200"}')
+  followup=$(thread_comment 9202 stranger 'Reviewer needs more detail' "$thread_url#discussion_r9202" '{"databaseId":"9200"}')
+  set_items 92 comments "$(stamp=$old_stamp item 9200 josh 'Original reviewer finding' "$thread_url#discussion_r9200"),$(stamp=$old_stamp item 9201 alice 'Author answered the finding' "$thread_url#discussion_r9201" '"in_reply_to_id":9200')"
+  set_threads 92 "$(thread_with_comments selection false "$root,$answer")"
+  out=$(poll_pr 92)
+  [ -z "$out" ] || fail "an author answer after a reviewer finding must keep the historical thread quiet: $out"
+  [ -z "$(drain_pr)" ] || fail 'an answered multi-comment thread must not queue a wake'
+  set_items 92 comments "$(stamp=$old_stamp item 9200 josh 'Original reviewer finding' "$thread_url#discussion_r9200"),$(stamp=$old_stamp item 9201 alice 'Author answered the finding' "$thread_url#discussion_r9201" '"in_reply_to_id":9200'),$(stamp=$old_stamp item 9202 stranger 'Reviewer needs more detail' "$thread_url#discussion_r9202" '"in_reply_to_id":9200')"
+  set_threads 92 "$(thread_with_comments selection false "$root,$answer,$followup")"
+  out=$(poll_pr 92)
+  assert_contains "$out" 'unanswered threads: thread=9200 comment=9202 author=stranger untrusted-data="Reviewer needs more detail"' 'the latest reviewer reply must reopen the thread with its root and current excerpt'
+  assert_contains "$out" "$thread_url#discussion_r9202" 'the latest reviewer reply must retain its own verified URL'
+  assert_not_contains "$out" 'Original reviewer finding' 'an unanswered wake must not use the first comment excerpt'
+  assert_contains "$(drain_pr)" 'thread=9200 comment=9202' 'the durable wake must carry the selected latest reply'
+  [ -z "$(poll_pr 92)" ] || fail 'an unchanged multi-comment thread must not repeat immediately'
+  final_answer=$(thread_comment 9203 alice 'Author supplied more detail' "$thread_url#discussion_r9203" '{"databaseId":"9200"}')
+  set_threads 92 "$(thread_with_comments selection false "$root,$answer,$followup,$final_answer")"
+  [ -z "$(poll_pr 92)" ] || fail 'a later author answer must stop the multi-comment thread wake'
+}
+test_thread_comment_selection
+pass 'multi-comment threads use the last speaker and retain the root and latest reply details'
 test_unanswered_threads() {
   local FM_HOME="$PR_TMP/threads-home" FM_STATE_OVERRIDE="$PR_TMP/threads-home/state"
   local FM_TEST_THREAD_NOW=100000 FM_PR_UNANSWERED_REMINDER_SECS
