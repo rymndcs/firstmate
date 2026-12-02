@@ -22,7 +22,8 @@
 # every new item wakes. Unresolved threads whose last comment is not by the PR
 # author bypass this historical baseline: they wake on their first snapshot and
 # whenever that last comment changes, then remind at most once every 6 hours.
-# FM_PR_UNANSWERED_REMINDER_SECS overrides that interval in positive seconds.
+# FM_PR_UNANSWERED_REMINDER_SECS overrides that interval with a positive integer;
+# any other value falls back to 21600 seconds with one stderr warning per poll.
 # Each thread wake lists every currently unanswered thread in the same PR batch,
 # and stops after an author reply or resolution; reminder excerpts use the same
 # trust and link checks but never queue learning. Thread state and last wake time
@@ -115,6 +116,11 @@ PROJECT=$FM_PR_PATH
 NUMBER=$FM_PR_NUMBER
 OBSERVED_MERGEABLE=$2
 OWNER=$3
+REMINDER_SECS=${FM_PR_UNANSWERED_REMINDER_SECS-21600}
+if [[ ! "$REMINDER_SECS" =~ ^[0-9]+$ || ! "$REMINDER_SECS" =~ [1-9] ]]; then
+  printf '%s\n' 'fm-pr-activity.sh: FM_PR_UNANSWERED_REMINDER_SECS must be a positive integer; using default 21600 seconds' >&2
+  REMINDER_SECS=21600
+fi
 KEY=$(activity_key "$URL") || exit 1
 RECEIPT="$STATE/.pr-activity-$KEY"
 LOCK="$RECEIPT.lock"
@@ -283,7 +289,7 @@ GRAPHQL
     close $next or die $!;
     binmode STDOUT, ":encoding(UTF-8)";
     print "$_\n" for @out;
-  ' "$WORK" "$RECEIPT" "$URL" "$OWNER" "$CONFIG/pr-learning-trust" "$STATE" "$(date +%s)" "${FM_PR_UNANSWERED_REMINDER_SECS:-21600}" > "$WORK/new"; then
+  ' "$WORK" "$RECEIPT" "$URL" "$OWNER" "$CONFIG/pr-learning-trust" "$STATE" "$(date +%s)" "$REMINDER_SECS" > "$WORK/new"; then
     snapshot=ok
   else
     : > "$WORK/new"
@@ -365,6 +371,6 @@ for meta in "$STATE"/*.meta; do
   [ -f "$meta" ] && [ ! -L "$meta" ] || continue
   id=$(basename "$meta" .meta)
   fm_pr_task_id_valid "$id" || continue
-  if publish_one "$id"; then exit 0; fi
+  if publish_one "$id" 2>/dev/null; then exit 0; fi
 done
 exit 0

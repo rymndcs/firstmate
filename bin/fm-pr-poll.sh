@@ -99,7 +99,7 @@ EOF
     fi
     [ "$state" = OPEN ] || exit 0
     root=${FM_ROOT_OVERRIDE:-$(cd "$(dirname "$0")/.." && pwd)}
-    "$root/bin/fm-pr-activity.sh" "$url" "$mergeable" "$owner" 2>/dev/null || true
+    "$root/bin/fm-pr-activity.sh" "$url" "$mergeable" "$owner" || true
     head=$(gh pr view "$url" --json headRefOid -q .headRefOid 2>/dev/null) || exit 0
     case "$head" in ''|*[!a-fA-F0-9]*) exit 0 ;; esac
     [ "${#head}" -eq 40 ] || exit 0

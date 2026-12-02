@@ -215,7 +215,8 @@ CLOCK
   chmod +x "$PR_TMP/thread-clock/date"
   set_items 90 comments "$(stamp=$old_stamp item 9001 josh 'Old unanswered finding' "$thread_url#discussion_r9001"),$(stamp=$old_stamp item 9002 stranger 'Old outside finding' "$thread_url#discussion_r9002"),$(stamp=$old_stamp item 9003 josh 'Resolved finding' "$thread_url#discussion_r9003")"
   set_threads 90 "$(thread A false 9001 josh 'Old unanswered finding' "$thread_url#discussion_r9001"),$(thread B false 9002 stranger 'Old outside finding' "$thread_url#discussion_r9002"),$(thread C true 9003 josh 'Resolved finding' "$thread_url#discussion_r9003")"
-  out=$(poll_pr 90)
+  out=$(poll_pr 90 2> "$PR_TMP/thread-default.err")
+  [ ! -s "$PR_TMP/thread-default.err" ] || fail 'the default reminder interval must not warn'
   assert_contains "$out" 'unanswered' 'an unanswered pre-registration thread must wake'
   assert_contains "$out" 'comment=9001 author=josh Old unanswered finding' 'a trusted old unanswered thread must be listed'
   assert_contains "$out" 'comment=9002 author=stranger untrusted-data="Old outside finding"' 'every unanswered thread must be listed with trust handling'
@@ -262,7 +263,8 @@ CLOCK
   poll_pr 90 > /dev/null
   set_items 90 issues "$(item 9010 stranger 'Retry this comment' "$thread_url#issuecomment-9010")"
   printf 'not json\n' > "$FM_TEST_ACTIVITY/90.threads"
-  [ -z "$(poll_pr 90)" ] || fail 'a failed thread stream must not consume other comment activity'
+  [ -z "$(poll_pr 90 2> "$PR_TMP/thread-snapshot.err")" ] || fail 'a failed thread stream must not consume other comment activity'
+  [ ! -s "$PR_TMP/thread-snapshot.err" ] || fail 'snapshot failure diagnostics must remain quiet through the public poll'
   set_threads 90 "$(thread D false 9011 stranger 'Retry this thread' "$thread_url#discussion_r9011")"
   out=$(poll_pr 90)
   assert_contains "$out" 'comment=9010' 'a comment must retry after the thread stream recovers'
@@ -271,7 +273,31 @@ CLOCK
   FM_TEST_THREAD_NOW=200009
   [ -z "$(poll_pr 90)" ] || fail 'the configured reminder interval must hold until due'
   FM_TEST_THREAD_NOW=200010
-  assert_contains "$(poll_pr 90)" 'unanswered reminder' 'the configured reminder interval must take effect'
+  assert_contains "$(poll_pr 90 2> "$PR_TMP/thread-override.err")" 'unanswered reminder' 'the configured reminder interval must take effect'
+  [ ! -s "$PR_TMP/thread-override.err" ] || fail 'a positive reminder interval must not warn'
+  local invalid interval_start stderr_file="$PR_TMP/invalid-interval.err"
+  for invalid in abc 0 000 -1 1.5 '' 10oops; do
+    FM_PR_UNANSWERED_REMINDER_SECS=$invalid
+    interval_start=$((FM_TEST_THREAD_NOW + 1))
+    FM_TEST_THREAD_NOW=$interval_start
+    set_threads 90 "$(thread invalid false 9012 stranger 'Invalid interval finding' "$thread_url#discussion_r9012"),$(thread invalid-other false 9013 stranger 'Second invalid interval finding' "$thread_url#discussion_r9013")"
+    out=$(poll_pr 90 2> "$stderr_file")
+    assert_contains "$out" 'unanswered threads' 'invalid reminder configuration must preserve new-thread wakes'
+    out=$(poll_pr 90 2> "$stderr_file")
+    [ -z "$out" ] || fail "invalid reminder interval '$invalid' must not remind on consecutive polls: $out"
+    [ "$(cat "$stderr_file")" = 'fm-pr-activity.sh: FM_PR_UNANSWERED_REMINDER_SECS must be a positive integer; using default 21600 seconds' ] \
+      || fail "invalid reminder interval '$invalid' must emit exactly one stderr warning: $(cat "$stderr_file")"
+    FM_TEST_THREAD_NOW=$((interval_start + 21599))
+    [ -z "$(poll_pr 90 2> "$stderr_file")" ] || fail "invalid reminder interval '$invalid' must hold the default interval"
+    FM_TEST_THREAD_NOW=$((interval_start + 21600))
+    assert_contains "$(poll_pr 90 2> "$stderr_file")" 'unanswered reminder' 'invalid reminder configuration must remind at the default boundary'
+    [ "$(cat "$stderr_file")" = 'fm-pr-activity.sh: FM_PR_UNANSWERED_REMINDER_SECS must be a positive integer; using default 21600 seconds' ] \
+      || fail 'each invalid-configuration poll must emit exactly one warning'
+    set_threads 90 ''
+    poll_pr 90 > /dev/null 2> "$stderr_file"
+  done
+  FM_PR_UNANSWERED_REMINDER_SECS=10
+  FM_TEST_THREAD_NOW=200010
   set_threads 90 ''
   poll_pr 90 > /dev/null
   set_threads 90 "$(thread E false 9020 stranger 'Retry wake delivery' "$thread_url#discussion_r9020")"
