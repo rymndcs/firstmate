@@ -6,9 +6,11 @@
 # fm-pr-poll.sh passes the mergeability and PR author it read with the OPEN
 # state, and this script re-reads the state once after its snapshot so a PR
 # closed meanwhile publishes and consumes nothing.
-# Resolved threads are included by reading all REST review comments; thread= is
-# the root REST comment ID. Only canonical registrations publish. All three
-# comment streams are paginated; a failed stream or an unknown owner leaves the
+# REST review comments include replies on resolved threads; thread= is the root
+# REST comment ID. GraphQL reviewThreads supplies resolution and each thread
+# last comment, with paginated threads and comments(last:1) so long conversations
+# cannot hide the last speaker. Only canonical registrations publish. All four
+# streams are paginated; a failed stream or an unknown owner leaves the
 # durable last-seen IDs untouched for retry, while conflicts still publish.
 # Registration is the baseline: the earliest registration of the URL among
 # armed state/<id>.pr-poll sidecars, dated by the task's state/<id>.pr-registered
@@ -17,11 +19,21 @@
 # time a rebuild for the same URL keeps. Until a URL's first successful
 # snapshot, items published before that time are recorded as seen without a
 # wake, and later ones wake even after earlier failed snapshots; after it,
-# every new item wakes. A review is published when
+# every new item wakes. Unresolved threads whose last comment is not by the PR
+# author bypass this historical baseline: they wake on their first snapshot and
+# whenever that last comment changes, then remind at most once every 6 hours.
+# FM_PR_UNANSWERED_REMINDER_SECS overrides that interval with a positive integer;
+# any other value falls back to 21600 seconds with one stderr warning per run.
+# Each thread wake lists every currently unanswered thread in the same PR batch,
+# and stops after an author reply or resolution; reminder excerpts use the same
+# trust and link checks but never queue learning. Thread state and last wake time
+# share the URL receipt, committed only after queueing succeeds.
+# A review is published when
 # submitted, any other item when created, and an inline comment no earlier than
 # its review's submission, so a drafted comment dates from its review.
-# The PR author's own comments, pending reviews and empty review bodies are
-# ignored, and an item without a numeric ID is skipped without failing the rest.
+# The PR author's own comments (logins compared without case or a GitHub CLI
+# app/ prefix), pending reviews and empty review bodies are ignored, and an
+# item without a numeric ID is skipped without failing the rest.
 # A returned link must start with the registered URL and "#", compared without
 # case, and is published and learned exactly as GitHub returned it; any other
 # link is withheld, the item alerts as [link unverified] and is never learned.
@@ -105,6 +117,11 @@ PROJECT=$FM_PR_PATH
 NUMBER=$FM_PR_NUMBER
 OBSERVED_MERGEABLE=$2
 OWNER=$3
+REMINDER_SECS=${FM_PR_UNANSWERED_REMINDER_SECS-21600}
+if [[ ! "$REMINDER_SECS" =~ ^[0-9]+$ || ! "$REMINDER_SECS" =~ [1-9] ]]; then
+  printf '%s\n' 'fm-pr-activity.sh: FM_PR_UNANSWERED_REMINDER_SECS must be a positive integer; using default 21600 seconds' >&2
+  REMINDER_SECS=21600
+fi
 KEY=$(activity_key "$URL") || exit 1
 RECEIPT="$STATE/.pr-activity-$KEY"
 LOCK="$RECEIPT.lock"
@@ -147,9 +164,23 @@ publish_one() (
     && gh api "repos/$PROJECT/pulls/$NUMBER/comments?per_page=100" --paginate --slurp > "$WORK/comments" 2>/dev/null \
     && gh api "repos/$PROJECT/pulls/$NUMBER/reviews?per_page=100" --paginate --slurp > "$WORK/reviews" 2>/dev/null \
     && gh api "repos/$PROJECT/issues/$NUMBER/comments?per_page=100" --paginate --slurp > "$WORK/issues" 2>/dev/null \
+    && gh api graphql --paginate --slurp -f owner="${PROJECT%%/*}" -f name="${PROJECT#*/}" -F number="$NUMBER" \
+      -f query="$(cat <<'GRAPHQL'
+      query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
+        repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+          reviewThreads(first: 100, after: $endCursor) {
+            nodes { id isResolved comments(last: 1) {
+              nodes { databaseId: fullDatabaseId body url updatedAt author { login } replyTo { databaseId: fullDatabaseId } }
+            } }
+            pageInfo { hasNextPage endCursor }
+          }
+        } }
+      }
+GRAPHQL
+      )" > "$WORK/threads" 2>/dev/null \
     && perl -MJSON::PP -MPOSIX=strftime -e '
     use strict; use warnings;
-    my ($dir, $receipt, $url, $owner, $trust, $state) = @ARGV;
+    my ($dir, $receipt, $url, $owner, $trust, $state, $now, $interval) = @ARGV;
     my (%seen, %trusted, $registered);
     if (-e $receipt) {
       open my $f, "<", $receipt or die $!;
@@ -172,6 +203,22 @@ publish_one() (
       while (<$f>) { s/#.*//; s/^\s+|\s+$//g; $trusted{lc $_} = 1 if length }
     }
     my $prefix = lc "$url#";
+    sub login_key {
+      my $login = lc shift;
+      $login =~ s{\Aapp/}{};
+      return $login;
+    }
+    sub excerpt {
+      my ($author, $body, $link) = @_;
+      my $anchor = lc(substr($link, 0, length $prefix)) eq $prefix ? substr($link, length $prefix) : "";
+      $link = "" unless $anchor =~ /^[A-Za-z0-9_-]+$/;
+      my $mode = !$trusted{lc $author} ? "alert" : $link eq "" ? "unverified" : "learn";
+      $author =~ s/[^a-zA-Z0-9_\[\]-]/?/g;
+      $body =~ s/[\x00-\x20\x7f-\x9f]+/ /g;
+      $body = substr($body, 0, 160);
+      $body = "untrusted-data=" . JSON::PP->new->allow_nonref->encode($body) if $mode eq "alert";
+      return ($mode, $link, "author=$author $body " . ($link eq "" ? "[link unverified]" : $link));
+    }
     my @out;
     my %submitted;
     for my $type (qw(reviews comments issues)) {
@@ -184,7 +231,7 @@ publish_one() (
           next unless ref($c) eq "HASH" && ($c->{id} // "") =~ /^\d+$/;
           $submitted{$c->{id}} = $c->{submitted_at} if $type eq "reviews";
           my $author = (ref($c->{user}) eq "HASH" ? $c->{user}{login} : undef) // "ghost";
-          next if lc($author) eq lc($owner);
+          next if login_key($author) eq login_key($owner);
           next if $type eq "reviews" && ($c->{state} // "") eq "PENDING";
           my $body = $c->{body} // "";
           next if $type eq "reviews" && $body !~ /\S/;
@@ -197,25 +244,53 @@ publish_one() (
             push @out, "$key\x1fold";
             next;
           }
-          my $link = $c->{html_url} // "";
-          my $anchor = lc(substr($link, 0, length $prefix)) eq $prefix ? substr($link, length $prefix) : "";
-          $link = "" unless $anchor =~ /^[A-Za-z0-9_-]+$/;
-          my $mode = !$trusted{lc $author} ? "alert" : $link eq "" ? "unverified" : "learn";
-          $author =~ s/[^a-zA-Z0-9_\[\]-]/?/g;
-          $body =~ s/[\x00-\x20\x7f-\x9f]+/ /g;
-          $body = substr($body, 0, 160);
-          $body = "untrusted-data=" . JSON::PP->new->allow_nonref->encode($body) if $mode eq "alert";
           my $detail = $type eq "reviews" ? "review=$c->{id}"
             : $type eq "comments" ? "thread=" . ($c->{in_reply_to_id} // $c->{id}) . " comment=$c->{id} review=" . ($c->{pull_request_review_id} // "unknown")
             : "comment=$c->{id}";
-          my $text = "$detail author=$author $body " . ($link eq "" ? "[link unverified]" : $link);
+          my ($mode, $link, $text) = excerpt($author, $body, $c->{html_url} // "");
+          $text = "$detail $text";
           push @out, join("\x1f", $key, $mode, $link, $text);
         }
       }
     }
+    open my $f, "<", "$dir/threads" or die $!;
+    my $pages = decode_json(do { local $/; <$f> });
+    die "invalid thread pages" unless ref($pages) eq "ARRAY" && @$pages;
+    my (@threads, @pending, $changed);
+    for my $page (@$pages) {
+      die "thread query failed" if ref($page) ne "HASH" || $page->{errors};
+      my $connection = $page->{data}{repository}{pullRequest}{reviewThreads};
+      die "invalid threads" unless ref($connection) eq "HASH" && ref($connection->{nodes}) eq "ARRAY";
+      for my $thread (@{$connection->{nodes}}) {
+        die "invalid thread" unless ref($thread) eq "HASH" && ($thread->{id} // "") =~ /^[A-Za-z0-9_-]+$/
+          && JSON::PP::is_bool($thread->{isResolved}) && ref($thread->{comments}{nodes}) eq "ARRAY";
+        next if $thread->{isResolved};
+        my $last = $thread->{comments}{nodes}[-1];
+        die "missing last comment" unless ref($last) eq "HASH" && ($last->{databaseId} // "") =~ /^\d+$/;
+        my $author = $last->{author}{login} // "ghost";
+        next if login_key($author) eq login_key($owner);
+        my $key = "unanswered:$thread->{id}:$last->{databaseId}:" . ($last->{updatedAt} // "");
+        push @pending, $key;
+        $changed = 1 unless $seen{$key};
+        my (undef, undef, $text) = excerpt($author, $last->{body} // "", $last->{url} // "");
+        my $root = $last->{replyTo}{databaseId} // $last->{databaseId};
+        push @threads, "thread=$root comment=$last->{databaseId} $text";
+      }
+    }
+    my ($notified) = map { /^unanswered-notified:(\d+)$/ ? $1 : () } keys %seen;
+    my $due = @pending && ($changed || !defined($notified) || $now - $notified >= $interval);
+    if ($due) {
+      my $label = $changed ? "unanswered threads" : "unanswered reminder";
+      push @out, join("\x1f", "unanswered-batch", "reminder", "", "$label: " . join("; ", @threads));
+      $notified = $now;
+    }
+    open my $next, ">", "$dir/thread-receipt" or die $!;
+    print $next "$_\n" for @pending;
+    print $next "unanswered-notified:$notified\n" if @pending && defined $notified;
+    close $next or die $!;
     binmode STDOUT, ":encoding(UTF-8)";
     print "$_\n" for @out;
-  ' "$WORK" "$RECEIPT" "$URL" "$OWNER" "$CONFIG/pr-learning-trust" "$STATE" > "$WORK/new"; then
+  ' "$WORK" "$RECEIPT" "$URL" "$OWNER" "$CONFIG/pr-learning-trust" "$STATE" "$(date +%s)" "$REMINDER_SECS" > "$WORK/new"; then
     snapshot=ok
   else
     : > "$WORK/new"
@@ -235,6 +310,11 @@ publish_one() (
   fi
   if [ "$snapshot" = ok ] && ! grep -qxF 'baseline:1' "$WORK/receipt"; then
     printf 'baseline:1\n' >> "$WORK/receipt"
+  fi
+  if [ "$snapshot" = ok ]; then
+    sed '/^unanswered:/d; /^unanswered-notified:/d' "$WORK/receipt" > "$WORK/next" || return 0
+    cat "$WORK/thread-receipt" >> "$WORK/next" || return 0
+    mv "$WORK/next" "$WORK/receipt" || return 0
   fi
   hook="$HOME/.claude/skills/adv-review/bin/learn-from-review"
   batch=$(awk -F: '$1 == "batch" { n = $2 } END { print n + 1 }' "$WORK/receipt")
@@ -263,7 +343,7 @@ publish_one() (
     [ -n "$key" ] || continue
     case "$mode" in
       old) printf '%s\n' "$key" >> "$WORK/receipt"; continue ;;
-      unverified) note= ;;
+      reminder|unverified) note= ;;
       alert) note=' [learn-from-review: untrusted author]' ;;
       *) if [ ! -x "$hook" ]; then note=' [learn-from-review: not installed]'
         elif [ "$skip_learning" -eq 1 ]; then note=' [learn-from-review: skipped repository unavailable]'
@@ -272,7 +352,7 @@ publish_one() (
         fi ;;
     esac
     message="${message:+$message; }$text$note"
-    printf '%s\n' "$key" >> "$WORK/receipt"
+    [ "$mode" = reminder ] || printf '%s\n' "$key" >> "$WORK/receipt"
   done < "$WORK/new"
   if [ -n "$message" ]; then
     message="activity PR $URL: $message"
@@ -292,6 +372,6 @@ for meta in "$STATE"/*.meta; do
   [ -f "$meta" ] && [ ! -L "$meta" ] || continue
   id=$(basename "$meta" .meta)
   fm_pr_task_id_valid "$id" || continue
-  if publish_one "$id"; then exit 0; fi
+  if publish_one "$id" 2>/dev/null; then exit 0; fi
 done
 exit 0

@@ -19,6 +19,41 @@ case "$*" in
     case " $* " in *" ${FM_TEST_GH_MERGED_URL:-none} "*) state=MERGED ;; esac
     printf '%s|%s|%s\n' "$state" "$FM_TEST_MERGEABLE" "$FM_TEST_GH_AUTHOR" ;;
   *'--json state '*) printf '%s\n' "${FM_TEST_GH_RECHECK_STATE:-$FM_TEST_GH_STATE}" ;;
+  *'api graphql '*)
+    number= query=
+    for arg in "$@"; do
+      case "$arg" in
+        number=*) number=${arg#number=} ;;
+        query=*) query=${arg#query=} ;;
+      esac
+    done
+    file="$FM_TEST_ACTIVITY/$number.threads"
+    if [ -x "$file.sh" ]; then exec "$file.sh"; fi
+    if [ -f "$file" ]; then
+      perl -MJSON::PP -e '
+        my ($query, $file) = @ARGV;
+        open my $f, "<", $file or die $!;
+        my $raw = do { local $/; <$f> };
+        my $pages = eval { decode_json($raw) };
+        if (ref($pages) eq "ARRAY" && $query =~ /comments\s*\(\s*(first|last)\s*:\s*1\s*\)/) {
+          my $selection = $1;
+          for my $page (@$pages) {
+            my $threads = $page->{data}{repository}{pullRequest}{reviewThreads}{nodes};
+            next unless ref($threads) eq "ARRAY";
+            for my $thread (@$threads) {
+              my $comments = $thread->{comments}{nodes};
+              next unless ref($comments) eq "ARRAY" && @$comments;
+              @$comments = $selection eq "last" ? $comments->[-1] : $comments->[0];
+            }
+          }
+          print encode_json($pages);
+        } else {
+          print $raw;
+        }
+      ' "$query" "$file"
+    else
+      printf '[{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}}]\n'
+    fi ;;
   *'api '*)
     spec=$(printf '%s\n' "$*" | sed -nE 's#.*/(pulls|issues)/([0-9]+)/(comments|reviews)\?.*#\2.\1-\3#p')
     case "$spec" in
@@ -169,6 +204,242 @@ esac
 HOOK
   chmod +x "$hook"
 }
+
+set_threads() {
+  printf '[{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[%s],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}}]\n' "$2" > "$FM_TEST_ACTIVITY/$1.threads"
+}
+thread_comment() {
+  printf '{"databaseId":"%s","author":{"login":"%s"},"body":"%s","url":"%s","updatedAt":"2000-01-01T00:00:00Z","replyTo":%s}' \
+    "$1" "$2" "$3" "$4" "${5:-null}"
+}
+thread_with_comments() {
+  printf '{"id":"PRRT_%s","isResolved":%s,"comments":{"nodes":[%s]}}' "$1" "$2" "$3"
+}
+thread() {
+  thread_with_comments "$1" "$2" "$(thread_comment "$3" "$4" "$5" "$6")"
+}
+activity_pr() {
+  "$PR_CODE/bin/fm-pr-activity.sh" "https://github.com/owner/repo/pull/$1" "$FM_TEST_MERGEABLE" "$FM_TEST_GH_AUTHOR"
+}
+test_thread_comment_selection() {
+  local FM_HOME="$PR_TMP/selection-home" FM_STATE_OVERRIDE="$PR_TMP/selection-home/state"
+  local FM_TEST_ACTIVITY="$PR_TMP/selection-activity"
+  local thread_url=https://github.com/owner/repo/pull/92 root answer followup final_answer out
+  export FM_HOME FM_STATE_OVERRIDE FM_TEST_ACTIVITY
+  mkdir -p "$FM_STATE_OVERRIDE" "$FM_TEST_ACTIVITY"
+  write_pr_task task-selection "project=$project"
+  "$PR_CODE/bin/fm-pr-check.sh" task-selection "$thread_url" > /dev/null 2>&1 || fail 'selection registration failed'
+  root=$(thread_comment 9200 josh 'Original reviewer finding' "$thread_url#discussion_r9200")
+  answer=$(thread_comment 9201 alice 'Author answered the finding' "$thread_url#discussion_r9201" '{"databaseId":"9200"}')
+  followup=$(thread_comment 9202 stranger 'Reviewer needs more detail' "$thread_url#discussion_r9202" '{"databaseId":"9200"}')
+  set_items 92 comments "$(stamp=$old_stamp item 9200 josh 'Original reviewer finding' "$thread_url#discussion_r9200"),$(stamp=$old_stamp item 9201 alice 'Author answered the finding' "$thread_url#discussion_r9201" '"in_reply_to_id":9200')"
+  set_threads 92 "$(thread_with_comments selection false "$root,$answer")"
+  out=$(poll_pr 92)
+  [ -z "$out" ] || fail "an author answer after a reviewer finding must keep the historical thread quiet: $out"
+  [ -z "$(drain_pr)" ] || fail 'an answered multi-comment thread must not queue a wake'
+  set_items 92 comments "$(stamp=$old_stamp item 9200 josh 'Original reviewer finding' "$thread_url#discussion_r9200"),$(stamp=$old_stamp item 9201 alice 'Author answered the finding' "$thread_url#discussion_r9201" '"in_reply_to_id":9200'),$(stamp=$old_stamp item 9202 stranger 'Reviewer needs more detail' "$thread_url#discussion_r9202" '"in_reply_to_id":9200')"
+  set_threads 92 "$(thread_with_comments selection false "$root,$answer,$followup")"
+  out=$(poll_pr 92)
+  assert_contains "$out" 'unanswered threads: thread=9200 comment=9202 author=stranger untrusted-data="Reviewer needs more detail"' 'the latest reviewer reply must reopen the thread with its root and current excerpt'
+  assert_contains "$out" "$thread_url#discussion_r9202" 'the latest reviewer reply must retain its own verified URL'
+  assert_not_contains "$out" 'Original reviewer finding' 'an unanswered wake must not use the first comment excerpt'
+  assert_contains "$(drain_pr)" 'thread=9200 comment=9202' 'the durable wake must carry the selected latest reply'
+  [ -z "$(poll_pr 92)" ] || fail 'an unchanged multi-comment thread must not repeat immediately'
+  final_answer=$(thread_comment 9203 alice 'Author supplied more detail' "$thread_url#discussion_r9203" '{"databaseId":"9200"}')
+  set_threads 92 "$(thread_with_comments selection false "$root,$answer,$followup,$final_answer")"
+  [ -z "$(poll_pr 92)" ] || fail 'a later author answer must stop the multi-comment thread wake'
+}
+test_thread_comment_selection
+pass 'multi-comment threads use the last speaker and retain the root and latest reply details'
+test_unanswered_threads() {
+  local FM_HOME="$PR_TMP/threads-home" FM_STATE_OVERRIDE="$PR_TMP/threads-home/state"
+  local FM_TEST_THREAD_NOW=100000 FM_PR_UNANSWERED_REMINDER_SECS
+  unset FM_PR_UNANSWERED_REMINDER_SECS
+  local FM_TEST_ACTIVITY="$PR_TMP/thread-activity" HOME="$PR_TMP/thread-private-home"
+  local hook="$PR_TMP/thread-private-home/.claude/skills/adv-review/bin/learn-from-review"
+  local thread_url=https://github.com/owner/repo/pull/90 out source_before
+  export FM_HOME FM_STATE_OVERRIDE FM_TEST_THREAD_NOW FM_PR_UNANSWERED_REMINDER_SECS FM_TEST_ACTIVITY HOME
+  mkdir -p "$FM_STATE_OVERRIDE" "$FM_HOME/config" "$FM_TEST_ACTIVITY"
+  install_hook
+  printf 'josh\n' > "$FM_HOME/config/pr-learning-trust"
+  write_pr_task task-threads "project=$project"
+  "$PR_CODE/bin/fm-pr-check.sh" task-threads "$thread_url" > /dev/null 2>&1 || fail 'thread registration failed'
+  local FM_TEST_REAL_DATE PATH="$PR_TMP/thread-clock:$PATH"
+  FM_TEST_REAL_DATE=$(command -v date)
+  export FM_TEST_REAL_DATE PATH
+  mkdir -p "$PR_TMP/thread-clock"
+  cat > "$PR_TMP/thread-clock/date" <<'CLOCK'
+#!/usr/bin/env bash
+if [ "$*" = +%s ]; then
+  printf '%s\n' "$FM_TEST_THREAD_NOW"
+else
+  exec "$FM_TEST_REAL_DATE" "$@"
+fi
+CLOCK
+  chmod +x "$PR_TMP/thread-clock/date"
+  set_items 90 comments "$(stamp=$old_stamp item 9001 josh 'Old unanswered finding' "$thread_url#discussion_r9001"),$(stamp=$old_stamp item 9002 stranger 'Old outside finding' "$thread_url#discussion_r9002"),$(stamp=$old_stamp item 9003 josh 'Resolved finding' "$thread_url#discussion_r9003")"
+  set_threads 90 "$(thread A false 9001 josh 'Old unanswered finding' "$thread_url#discussion_r9001"),$(thread B false 9002 stranger 'Old outside finding' "$thread_url#discussion_r9002"),$(thread C true 9003 josh 'Resolved finding' "$thread_url#discussion_r9003")"
+  out=$(activity_pr 90 2> "$PR_TMP/thread-default.err")
+  [ ! -s "$PR_TMP/thread-default.err" ] || fail 'the default reminder interval must not warn'
+  assert_contains "$out" 'unanswered' 'an unanswered pre-registration thread must wake'
+  assert_contains "$out" 'comment=9001 author=josh Old unanswered finding' 'a trusted old unanswered thread must be listed'
+  assert_contains "$out" 'comment=9002 author=stranger untrusted-data="Old outside finding"' 'every unanswered thread must be listed with trust handling'
+  assert_not_contains "$out" 'comment=9003' 'a resolved pre-registration thread must not wake'
+  drain_pr > "$PR_TMP/thread-wakes"
+  [ "$(grep -c 'unanswered' "$PR_TMP/thread-wakes")" = 1 ] || fail 'all unanswered threads must share one durable wake'
+  [ -z "$(poll_pr 90)" ] || fail 'a quiet repeat poll inside the reminder interval must stay silent'
+  FM_TEST_THREAD_NOW=121599
+  [ -z "$(poll_pr 90)" ] || fail 'a reminder must not wake before six hours'
+  FM_TEST_THREAD_NOW=121600
+  out=$(poll_pr 90)
+  assert_contains "$out" 'unanswered reminder' 'an unanswered thread must remind after six hours'
+  assert_contains "$out" 'comment=9001' 'a reminder must list the first unanswered thread'
+  assert_contains "$out" 'comment=9002' 'a reminder must list every unanswered thread'
+  [ -z "$(poll_pr 90)" ] || fail 'a delivered reminder must restart the reminder interval'
+  [ -z "$(learn_sources)" ] || fail 'historical thread wakes and reminders must not queue learning'
+  set_threads 90 "$(thread A false 9004 josh 'Reviewer follow-up' "$thread_url#discussion_r9004"),$(thread B false 9002 stranger 'Old outside finding' "$thread_url#discussion_r9002")"
+  set_items 90 comments "$(item 9004 josh 'Reviewer follow-up' "$thread_url#discussion_r9004")"
+  out=$(poll_pr 90)
+  assert_contains "$out" 'unanswered' 'a changed last comment must wake again inside the interval'
+  assert_contains "$out" 'comment=9004' 'a new reviewer reply must be reported'
+  assert_contains "$out" 'comment=9002' 'a changed last comment must batch the other unanswered threads'
+  source_before=$(learn_sources)
+  [ -n "$source_before" ] || fail 'a new trusted reviewer reply must preserve existing learning'
+  start_learning
+  [ "$(learned_count)" = 1 ] || fail 'a new trusted reviewer reply must learn exactly once'
+  FM_TEST_THREAD_NOW=143200
+  assert_contains "$(poll_pr 90)" 'unanswered reminder' 'a still-unanswered reviewer reply must remind'
+  [ -z "$(learn_sources)" ] || fail 'a reminder must never queue learning again'
+  [ "$(learned_count)" = 1 ] || fail 'a reminder must not rerun learning'
+  perl -pi -e 's/2000-01-01T00:00:00Z/2000-01-02T00:00:00Z/g' "$FM_TEST_ACTIVITY/90.threads"
+  assert_contains "$(poll_pr 90)" 'unanswered threads' 'editing the last comment while unanswered must wake'
+  FM_TEST_THREAD_NOW=143201
+  set_threads 90 "$(thread A false 9005 ALICE 'Author answer' "$thread_url#discussion_r9005"),$(thread B true 9002 stranger 'Old outside finding' "$thread_url#discussion_r9002")"
+  [ -z "$(poll_pr 90)" ] || fail 'an author reply and resolution must stop thread wakes'
+  FM_TEST_THREAD_NOW=200000
+  [ -z "$(poll_pr 90)" ] || fail 'answered or resolved threads must not remind after the interval'
+  set_threads 90 "$(thread A false 9006 stranger 'Please clarify' 'https://github.com/foreign/repo/pull/90#discussion_r9006')"
+  out=$(poll_pr 90)
+  assert_contains "$out" 'comment=9006' 'a thread awaiting a reviewer answer again must wake'
+  assert_contains "$out" '[link unverified]' 'thread wakes must withhold foreign links'
+  assert_not_contains "$out" 'foreign/repo' 'thread wakes must never publish unverified links'
+  set_threads 90 ''
+  poll_pr 90 > /dev/null
+  set_items 90 issues "$(item 9010 stranger 'Retry this comment' "$thread_url#issuecomment-9010")"
+  printf 'not json\n' > "$FM_TEST_ACTIVITY/90.threads"
+  [ -z "$(activity_pr 90 2> "$PR_TMP/thread-snapshot.err")" ] || fail 'a failed thread stream must not consume other comment activity'
+  [ ! -s "$PR_TMP/thread-snapshot.err" ] || fail 'snapshot failure diagnostics must remain quiet'
+  set_threads 90 "$(thread D false 9011 stranger 'Retry this thread' "$thread_url#discussion_r9011")"
+  out=$(poll_pr 90)
+  assert_contains "$out" 'comment=9010' 'a comment must retry after the thread stream recovers'
+  assert_contains "$out" 'comment=9011' 'a thread must retry after the thread stream recovers'
+  FM_PR_UNANSWERED_REMINDER_SECS=10
+  FM_TEST_THREAD_NOW=200009
+  [ -z "$(poll_pr 90)" ] || fail 'the configured reminder interval must hold until due'
+  FM_TEST_THREAD_NOW=200010
+  assert_contains "$(activity_pr 90 2> "$PR_TMP/thread-override.err")" 'unanswered reminder' 'the configured reminder interval must take effect'
+  [ ! -s "$PR_TMP/thread-override.err" ] || fail 'a positive reminder interval must not warn'
+  local invalid interval_start stderr_file="$PR_TMP/invalid-interval.err"
+  for invalid in abc 0 000 -1 1.5 '' 10oops; do
+    FM_PR_UNANSWERED_REMINDER_SECS=$invalid
+    interval_start=$((FM_TEST_THREAD_NOW + 1))
+    FM_TEST_THREAD_NOW=$interval_start
+    set_threads 90 "$(thread invalid false 9012 stranger 'Invalid interval finding' "$thread_url#discussion_r9012"),$(thread invalid-other false 9013 stranger 'Second invalid interval finding' "$thread_url#discussion_r9013")"
+    out=$(activity_pr 90 2> "$stderr_file")
+    assert_contains "$out" 'unanswered threads' 'invalid reminder configuration must preserve new-thread wakes'
+    out=$(activity_pr 90 2> "$stderr_file")
+    [ -z "$out" ] || fail "invalid reminder interval '$invalid' must not remind on consecutive polls: $out"
+    [ "$(cat "$stderr_file")" = 'fm-pr-activity.sh: FM_PR_UNANSWERED_REMINDER_SECS must be a positive integer; using default 21600 seconds' ] \
+      || fail "invalid reminder interval '$invalid' must emit exactly one stderr warning: $(cat "$stderr_file")"
+    FM_TEST_THREAD_NOW=$((interval_start + 21599))
+    [ -z "$(activity_pr 90 2> "$stderr_file")" ] || fail "invalid reminder interval '$invalid' must hold the default interval"
+    FM_TEST_THREAD_NOW=$((interval_start + 21600))
+    assert_contains "$(activity_pr 90 2> "$stderr_file")" 'unanswered reminder' 'invalid reminder configuration must remind at the default boundary'
+    [ "$(cat "$stderr_file")" = 'fm-pr-activity.sh: FM_PR_UNANSWERED_REMINDER_SECS must be a positive integer; using default 21600 seconds' ] \
+      || fail 'each invalid-configuration poll must emit exactly one warning'
+    set_threads 90 ''
+    activity_pr 90 > /dev/null 2> "$stderr_file"
+  done
+  FM_PR_UNANSWERED_REMINDER_SECS=10
+  FM_TEST_THREAD_NOW=200010
+  set_threads 90 ''
+  poll_pr 90 > /dev/null
+  set_threads 90 "$(thread E false 9020 stranger 'Retry wake delivery' "$thread_url#discussion_r9020")"
+  mv "$FM_STATE_OVERRIDE/.wake-queue" "$FM_STATE_OVERRIDE/.wake-queue.saved"
+  mkdir "$FM_STATE_OVERRIDE/.wake-queue"
+  [ -z "$(poll_pr 90)" ] || fail 'failed thread wake delivery must stay silent'
+  rmdir "$FM_STATE_OVERRIDE/.wake-queue"
+  mv "$FM_STATE_OVERRIDE/.wake-queue.saved" "$FM_STATE_OVERRIDE/.wake-queue"
+  assert_contains "$(poll_pr 90)" 'comment=9020' 'a failed thread wake must retry without consuming its receipt'
+  [ -z "$(poll_pr 90)" ] || fail 'a delivered retry must not immediately repeat'
+  for broken in \
+    '{"errors":[{"message":"failed"}]}' \
+    '{"data":{"repository":null}}' \
+    '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"id":"bad#id","isResolved":false,"comments":{"nodes":[{"databaseId":"9022","author":{"login":"josh"}}]}}]}}}}}' \
+    '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"id":"PRRT_bad","isResolved":"false","comments":{"nodes":[{"databaseId":"9022","author":{"login":"josh"}}]}}]}}}}}' \
+    '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"id":"PRRT_bad","isResolved":false,"comments":{"nodes":[{}]}}]}}}}}'; do
+    set_items 90 issues "$(item 9021 stranger 'Retry partial failure' "$thread_url#issuecomment-9021")"
+    printf '[%s]\n' "$broken" > "$FM_TEST_ACTIVITY/90.threads"
+    [ -z "$(poll_pr 90)" ] || fail 'a failed GraphQL response must leave comments retryable'
+  done
+  set_threads 90 ''
+  assert_contains "$(poll_pr 90)" 'comment=9021' 'activity must recover after GraphQL errors or null data'
+  set_items 90 comments "$(stamp=$old_stamp item 9030 stranger 'Already baselined' "$thread_url#discussion_r9030")"
+  poll_pr 90 > /dev/null
+  set_threads 90 "$(thread F false 9030 stranger 'Already baselined' "$thread_url#discussion_r9030")"
+  assert_contains "$(poll_pr 90)" 'comment=9030' 'an existing activity receipt must not suppress an unanswered historical thread'
+  set_threads 90 "$(thread F false 9030 stranger 'Already baselined' "$thread_url#discussion_r9030")"
+  perl -MJSON::PP -e '
+    local $/; my $pages = decode_json(<>);
+    my $empty = decode_json(q({"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[],"pageInfo":{"hasNextPage":true,"endCursor":"next"}}}}}}));
+    print encode_json([$empty, @$pages]);
+  ' "$FM_TEST_ACTIVITY/90.threads" > "$FM_TEST_ACTIVITY/pages"
+  mv "$FM_TEST_ACTIVITY/pages" "$FM_TEST_ACTIVITY/90.threads"
+  FM_TEST_THREAD_NOW=200020
+  assert_contains "$(poll_pr 90)" 'comment=9030' 'threads on later GraphQL pages must remain unanswered'
+}
+test_unanswered_threads
+pass 'unanswered threads wake on registration and changed replies, remind while pending, and stop on answers or resolution'
+
+test_bot_author_replies() {
+  local FM_HOME="$PR_TMP/bot-home" FM_STATE_OVERRIDE="$PR_TMP/bot-home/state"
+  local FM_TEST_ACTIVITY="$PR_TMP/bot-activity" FM_TEST_GH_AUTHOR
+  local scenario author out bot_url=https://github.com/owner/repo/pull/91
+  export FM_HOME FM_STATE_OVERRIDE FM_TEST_ACTIVITY FM_TEST_GH_AUTHOR
+  mkdir -p "$FM_STATE_OVERRIDE" "$FM_TEST_ACTIVITY"
+  write_pr_task task-bot "project=$project"
+  "$PR_CODE/bin/fm-pr-check.sh" task-bot "$bot_url" > /dev/null 2>&1 || fail 'bot registration failed'
+  for scenario in cli raw both; do
+    case "$scenario" in
+      cli) FM_TEST_GH_AUTHOR=app/mastra-platform; author=MaStRa-PlAtFoRm ;;
+      raw) FM_TEST_GH_AUTHOR=mastra-platform; author=APP/MaStRa-PlAtFoRm ;;
+      both) FM_TEST_GH_AUTHOR=APP/mastra-platform; author=app/MaStRa-PlAtFoRm ;;
+    esac
+    set_items 91 comments ''
+    set_items 91 reviews ''
+    set_items 91 issues ''
+    set_threads 91 "$(thread bot false 9100 reviewer 'Please clarify' "$bot_url#discussion_r9100")"
+    assert_contains "$(poll_pr 91)" 'unanswered threads' 'a reviewer thread on a bot PR must wake before the author answers'
+    drain_pr > /dev/null
+    set_threads 91 "$(thread bot false 9101 "$author" 'I answered my reviewer' "$bot_url#discussion_r9101")"
+    out=$(poll_pr 91)
+    [ -z "$out" ] || fail "a bot author reply must stop unanswered wakes ($scenario): $out"
+    [ -z "$(drain_pr)" ] || fail 'a bot author reply must not queue an unanswered wake'
+    set_items 91 comments "$(item 9101 "$author" 'I answered my reviewer' "$bot_url#discussion_r9101")"
+    set_items 91 reviews "$(review 9102 "$author" 'My own review' "$bot_url#pullrequestreview-9102" COMMENTED)"
+    set_items 91 issues "$(item 9103 "$author" 'My own note' "$bot_url#issuecomment-9103")"
+    out=$(poll_pr 91)
+    [ -z "$out" ] || fail "a bot author must stay silent in every comment stream ($scenario): $out"
+    [ -z "$(learn_sources)" ] || fail 'a bot author reply must not queue learning'
+    set_threads 91 "$(thread bot false 9104 mastra-platform-reviewer 'Please clarify again' "$bot_url#discussion_r9104")"
+    out=$(poll_pr 91)
+    assert_contains "$out" 'comment=9104 author=mastra-platform-reviewer untrusted-data="Please clarify again"' 'a different bot-PR reviewer must retain the original author and trust handling'
+    assert_contains "$out" "$bot_url#discussion_r9104" 'a bot-PR reviewer must retain the verified link'
+    drain_pr > /dev/null
+  done
+}
+test_bot_author_replies
+pass 'bot PR author replies stop unanswered wakes and remain silent across comment streams in either login representation'
 
 write_pr_task task-a "project=$project"
 register_pr task-a
