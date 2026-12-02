@@ -279,7 +279,7 @@ CLOCK
   chmod +x "$PR_TMP/thread-clock/date"
   set_items 90 comments "$(stamp=$old_stamp item 9001 josh 'Old unanswered finding' "$thread_url#discussion_r9001"),$(stamp=$old_stamp item 9002 stranger 'Old outside finding' "$thread_url#discussion_r9002"),$(stamp=$old_stamp item 9003 josh 'Resolved finding' "$thread_url#discussion_r9003")"
   set_threads 90 "$(thread A false 9001 josh 'Old unanswered finding' "$thread_url#discussion_r9001"),$(thread B false 9002 stranger 'Old outside finding' "$thread_url#discussion_r9002"),$(thread C true 9003 josh 'Resolved finding' "$thread_url#discussion_r9003")"
-  out=$(poll_pr 90 2> "$PR_TMP/thread-default.err")
+  out=$(activity_pr 90 2> "$PR_TMP/thread-default.err")
   [ ! -s "$PR_TMP/thread-default.err" ] || fail 'the default reminder interval must not warn'
   assert_contains "$out" 'unanswered' 'an unanswered pre-registration thread must wake'
   assert_contains "$out" 'comment=9001 author=josh Old unanswered finding' 'a trusted old unanswered thread must be listed'
@@ -327,8 +327,8 @@ CLOCK
   poll_pr 90 > /dev/null
   set_items 90 issues "$(item 9010 stranger 'Retry this comment' "$thread_url#issuecomment-9010")"
   printf 'not json\n' > "$FM_TEST_ACTIVITY/90.threads"
-  [ -z "$(poll_pr 90 2> "$PR_TMP/thread-snapshot.err")" ] || fail 'a failed thread stream must not consume other comment activity'
-  [ ! -s "$PR_TMP/thread-snapshot.err" ] || fail 'snapshot failure diagnostics must remain quiet through the public poll'
+  [ -z "$(activity_pr 90 2> "$PR_TMP/thread-snapshot.err")" ] || fail 'a failed thread stream must not consume other comment activity'
+  [ ! -s "$PR_TMP/thread-snapshot.err" ] || fail 'snapshot failure diagnostics must remain quiet'
   set_threads 90 "$(thread D false 9011 stranger 'Retry this thread' "$thread_url#discussion_r9011")"
   out=$(poll_pr 90)
   assert_contains "$out" 'comment=9010' 'a comment must retry after the thread stream recovers'
