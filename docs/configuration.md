@@ -625,6 +625,7 @@ FM_HEARTBEAT_MAX=7200   # heartbeat backoff cap
 FM_CHECK_INTERVAL=300   # seconds between slow checks (authenticated PR polls, custom checks, or X-mode dispatch)
 FM_CHECK_TIMEOUT=30     # seconds allowed per slow check script
 FM_PR_CHECK_GH_TIMEOUT=10   # seconds allowed for fm-pr-check.sh's GitHub head lookup; a timeout records no pr_head
+FM_PR_UNANSWERED_REMINDER_SECS=21600   # seconds between reminders while a registered PR review thread stays unanswered; a value that is not a positive integer uses the default (bin/fm-pr-activity.sh header)
 FM_PROCEVENT_MAX_OUTPUT_BYTES=1048576   # bound on one captured process-to-event result
 FM_PROCEVENT_CLAIM_ROOT=                # machine-wide source claim root; default $XDG_STATE_HOME/firstmate/procevent-claims
 FM_CODEX_WATCH_CHECKPOINT=180   # seconds per foreground watcher checkpoint in Codex primary supervision

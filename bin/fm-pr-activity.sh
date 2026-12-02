@@ -23,7 +23,7 @@
 # author bypass this historical baseline: they wake on their first snapshot and
 # whenever that last comment changes, then remind at most once every 6 hours.
 # FM_PR_UNANSWERED_REMINDER_SECS overrides that interval with a positive integer;
-# any other value falls back to 21600 seconds with one stderr warning per poll.
+# any other value falls back to 21600 seconds with one stderr warning per run.
 # Each thread wake lists every currently unanswered thread in the same PR batch,
 # and stops after an author reply or resolution; reminder excerpts use the same
 # trust and link checks but never queue learning. Thread state and last wake time
@@ -31,8 +31,9 @@
 # A review is published when
 # submitted, any other item when created, and an inline comment no earlier than
 # its review's submission, so a drafted comment dates from its review.
-# The PR author's own comments, pending reviews and empty review bodies are
-# ignored, and an item without a numeric ID is skipped without failing the rest.
+# The PR author's own comments (logins compared without case or a GitHub CLI
+# app/ prefix), pending reviews and empty review bodies are ignored, and an
+# item without a numeric ID is skipped without failing the rest.
 # A returned link must start with the registered URL and "#", compared without
 # case, and is published and learned exactly as GitHub returned it; any other
 # link is withheld, the item alerts as [link unverified] and is never learned.
