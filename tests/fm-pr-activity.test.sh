@@ -311,6 +311,46 @@ CLOCK
 test_unanswered_threads
 pass 'unanswered threads wake on registration and changed replies, remind while pending, and stop on answers or resolution'
 
+test_bot_author_replies() {
+  local FM_HOME="$PR_TMP/bot-home" FM_STATE_OVERRIDE="$PR_TMP/bot-home/state"
+  local FM_TEST_ACTIVITY="$PR_TMP/bot-activity" FM_TEST_GH_AUTHOR
+  local scenario author out bot_url=https://github.com/owner/repo/pull/91
+  export FM_HOME FM_STATE_OVERRIDE FM_TEST_ACTIVITY FM_TEST_GH_AUTHOR
+  mkdir -p "$FM_STATE_OVERRIDE" "$FM_TEST_ACTIVITY"
+  write_pr_task task-bot "project=$project"
+  "$PR_CODE/bin/fm-pr-check.sh" task-bot "$bot_url" > /dev/null 2>&1 || fail 'bot registration failed'
+  for scenario in cli raw both; do
+    case "$scenario" in
+      cli) FM_TEST_GH_AUTHOR=app/mastra-platform; author=MaStRa-PlAtFoRm ;;
+      raw) FM_TEST_GH_AUTHOR=mastra-platform; author=APP/MaStRa-PlAtFoRm ;;
+      both) FM_TEST_GH_AUTHOR=APP/mastra-platform; author=app/MaStRa-PlAtFoRm ;;
+    esac
+    set_items 91 comments ''
+    set_items 91 reviews ''
+    set_items 91 issues ''
+    set_threads 91 "$(thread bot false 9100 reviewer 'Please clarify' "$bot_url#discussion_r9100")"
+    assert_contains "$(poll_pr 91)" 'unanswered threads' 'a reviewer thread on a bot PR must wake before the author answers'
+    drain_pr > /dev/null
+    set_threads 91 "$(thread bot false 9101 "$author" 'I answered my reviewer' "$bot_url#discussion_r9101")"
+    out=$(poll_pr 91)
+    [ -z "$out" ] || fail "a bot author reply must stop unanswered wakes ($scenario): $out"
+    [ -z "$(drain_pr)" ] || fail 'a bot author reply must not queue an unanswered wake'
+    set_items 91 comments "$(item 9101 "$author" 'I answered my reviewer' "$bot_url#discussion_r9101")"
+    set_items 91 reviews "$(review 9102 "$author" 'My own review' "$bot_url#pullrequestreview-9102" COMMENTED)"
+    set_items 91 issues "$(item 9103 "$author" 'My own note' "$bot_url#issuecomment-9103")"
+    out=$(poll_pr 91)
+    [ -z "$out" ] || fail "a bot author must stay silent in every comment stream ($scenario): $out"
+    [ -z "$(learn_sources)" ] || fail 'a bot author reply must not queue learning'
+    set_threads 91 "$(thread bot false 9104 mastra-platform-reviewer 'Please clarify again' "$bot_url#discussion_r9104")"
+    out=$(poll_pr 91)
+    assert_contains "$out" 'comment=9104 author=mastra-platform-reviewer untrusted-data="Please clarify again"' 'a different bot-PR reviewer must retain the original author and trust handling'
+    assert_contains "$out" "$bot_url#discussion_r9104" 'a bot-PR reviewer must retain the verified link'
+    drain_pr > /dev/null
+  done
+}
+test_bot_author_replies
+pass 'bot PR author replies stop unanswered wakes and remain silent across comment streams in either login representation'
+
 write_pr_task task-a "project=$project"
 register_pr task-a
 printf 'not json\n' > "$FM_TEST_ACTIVITY/42.comments"

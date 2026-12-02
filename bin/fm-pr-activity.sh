@@ -196,6 +196,11 @@ GRAPHQL
       while (<$f>) { s/#.*//; s/^\s+|\s+$//g; $trusted{lc $_} = 1 if length }
     }
     my $prefix = lc "$url#";
+    sub login_key {
+      my $login = lc shift;
+      $login =~ s{\Aapp/}{};
+      return $login;
+    }
     sub excerpt {
       my ($author, $body, $link) = @_;
       my $anchor = lc(substr($link, 0, length $prefix)) eq $prefix ? substr($link, length $prefix) : "";
@@ -219,7 +224,7 @@ GRAPHQL
           next unless ref($c) eq "HASH" && ($c->{id} // "") =~ /^\d+$/;
           $submitted{$c->{id}} = $c->{submitted_at} if $type eq "reviews";
           my $author = (ref($c->{user}) eq "HASH" ? $c->{user}{login} : undef) // "ghost";
-          next if lc($author) eq lc($owner);
+          next if login_key($author) eq login_key($owner);
           next if $type eq "reviews" && ($c->{state} // "") eq "PENDING";
           my $body = $c->{body} // "";
           next if $type eq "reviews" && $body !~ /\S/;
@@ -256,7 +261,7 @@ GRAPHQL
         my $last = $thread->{comments}{nodes}[-1];
         die "missing last comment" unless ref($last) eq "HASH" && ($last->{databaseId} // "") =~ /^\d+$/;
         my $author = $last->{author}{login} // "ghost";
-        next if lc($author) eq lc($owner);
+        next if login_key($author) eq login_key($owner);
         my $key = "unanswered:$thread->{id}:$last->{databaseId}:" . ($last->{updatedAt} // "");
         push @pending, $key;
         $changed = 1 unless $seen{$key};
