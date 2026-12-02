@@ -218,6 +218,9 @@ thread_with_comments() {
 thread() {
   thread_with_comments "$1" "$2" "$(thread_comment "$3" "$4" "$5" "$6")"
 }
+activity_pr() {
+  "$PR_CODE/bin/fm-pr-activity.sh" "https://github.com/owner/repo/pull/$1" "$FM_TEST_MERGEABLE" "$FM_TEST_GH_AUTHOR"
+}
 test_thread_comment_selection() {
   local FM_HOME="$PR_TMP/selection-home" FM_STATE_OVERRIDE="$PR_TMP/selection-home/state"
   local FM_TEST_ACTIVITY="$PR_TMP/selection-activity"
@@ -334,7 +337,7 @@ CLOCK
   FM_TEST_THREAD_NOW=200009
   [ -z "$(poll_pr 90)" ] || fail 'the configured reminder interval must hold until due'
   FM_TEST_THREAD_NOW=200010
-  assert_contains "$(poll_pr 90 2> "$PR_TMP/thread-override.err")" 'unanswered reminder' 'the configured reminder interval must take effect'
+  assert_contains "$(activity_pr 90 2> "$PR_TMP/thread-override.err")" 'unanswered reminder' 'the configured reminder interval must take effect'
   [ ! -s "$PR_TMP/thread-override.err" ] || fail 'a positive reminder interval must not warn'
   local invalid interval_start stderr_file="$PR_TMP/invalid-interval.err"
   for invalid in abc 0 000 -1 1.5 '' 10oops; do
@@ -342,20 +345,20 @@ CLOCK
     interval_start=$((FM_TEST_THREAD_NOW + 1))
     FM_TEST_THREAD_NOW=$interval_start
     set_threads 90 "$(thread invalid false 9012 stranger 'Invalid interval finding' "$thread_url#discussion_r9012"),$(thread invalid-other false 9013 stranger 'Second invalid interval finding' "$thread_url#discussion_r9013")"
-    out=$(poll_pr 90 2> "$stderr_file")
+    out=$(activity_pr 90 2> "$stderr_file")
     assert_contains "$out" 'unanswered threads' 'invalid reminder configuration must preserve new-thread wakes'
-    out=$(poll_pr 90 2> "$stderr_file")
+    out=$(activity_pr 90 2> "$stderr_file")
     [ -z "$out" ] || fail "invalid reminder interval '$invalid' must not remind on consecutive polls: $out"
     [ "$(cat "$stderr_file")" = 'fm-pr-activity.sh: FM_PR_UNANSWERED_REMINDER_SECS must be a positive integer; using default 21600 seconds' ] \
       || fail "invalid reminder interval '$invalid' must emit exactly one stderr warning: $(cat "$stderr_file")"
     FM_TEST_THREAD_NOW=$((interval_start + 21599))
-    [ -z "$(poll_pr 90 2> "$stderr_file")" ] || fail "invalid reminder interval '$invalid' must hold the default interval"
+    [ -z "$(activity_pr 90 2> "$stderr_file")" ] || fail "invalid reminder interval '$invalid' must hold the default interval"
     FM_TEST_THREAD_NOW=$((interval_start + 21600))
-    assert_contains "$(poll_pr 90 2> "$stderr_file")" 'unanswered reminder' 'invalid reminder configuration must remind at the default boundary'
+    assert_contains "$(activity_pr 90 2> "$stderr_file")" 'unanswered reminder' 'invalid reminder configuration must remind at the default boundary'
     [ "$(cat "$stderr_file")" = 'fm-pr-activity.sh: FM_PR_UNANSWERED_REMINDER_SECS must be a positive integer; using default 21600 seconds' ] \
       || fail 'each invalid-configuration poll must emit exactly one warning'
     set_threads 90 ''
-    poll_pr 90 > /dev/null 2> "$stderr_file"
+    activity_pr 90 > /dev/null 2> "$stderr_file"
   done
   FM_PR_UNANSWERED_REMINDER_SECS=10
   FM_TEST_THREAD_NOW=200010
