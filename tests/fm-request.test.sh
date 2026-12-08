@@ -379,6 +379,45 @@ test_check_owner_requires_current_registration() {
   pass 'check owner: registration must still match its executable'
 }
 
+test_pr_poll_owners_use_watcher_authentication() {
+  local url
+  for url in https://github.com/example/repo/pull/7 https://gitlab.com/example/repo/-/merge_requests/7 https://forge.example/group/nested/repo/-/merge_requests/7; do
+    make_home "pr-owner-${url#https://}"
+    mkdir "$HOME_DIR/fakebin"
+    fm_fake_exit0 "$HOME_DIR/fakebin" glab
+    printf 'kind=ship\n' > "$HOME_DIR/state/task-x.meta"
+    OUT=$(PATH="$HOME_DIR/fakebin:$PATH" FM_HOME="$HOME_DIR" "$HOME_DIR/bin/fm-pr-check.sh" task-x "$url" 2>&1)
+    STATUS=$?
+    [ "$STATUS" = 0 ] || fail "canonical PR registration failed: $OUT"
+    req own req-alpha check:task-x || fail 'an authenticated PR poll was refused as owner'
+    [ -z "$(req stale)" ] || fail 'an authenticated PR poll caused an ownerless wake'
+    mv "$HOME_DIR/state/task-x.pr-poll-registration" "$HOME_DIR/state/saved-registration"
+    req own req-alpha check:task-x 2>/dev/null && fail 'an unregistered PR poll was accepted as owner'
+    assert_contains "$(req stale)" 'no live owner' 'a PR poll without its registration suppressed the wake'
+    mv "$HOME_DIR/state/saved-registration" "$HOME_DIR/state/task-x.pr-poll-registration"
+    printf 'exit 1\n' >> "$HOME_DIR/state/task-x.check.sh"
+    req own req-alpha check:task-x 2>/dev/null && fail 'a modified PR poll was accepted as owner'
+    assert_contains "$(req stale)" 'no live owner' 'a modified PR poll suppressed the wake'
+  done
+  pass 'PR poll owner: canonical registrations count, missing or altered registrations do not'
+}
+
+test_x_poll_owners_use_watcher_authentication() {
+  make_home x-owner
+  bash -c '. "$1/bin/fm-x-lib.sh"; fmx_poll_shim_content "$1" "$1"' _ "$HOME_DIR" > "$HOME_DIR/state/x-watch.check.sh"
+  chmod 700 "$HOME_DIR/state/x-watch.check.sh"
+  req own req-alpha check:x-watch || fail 'an authenticated X poll was refused as owner'
+  [ -z "$(req stale)" ] || fail 'an authenticated X poll caused an ownerless wake'
+  mv "$HOME_DIR/bin/fm-x-poll.sh" "$HOME_DIR/bin/saved-x-poll.sh"
+  req own req-alpha check:x-watch 2>/dev/null && fail 'an X poll with no executable was accepted as owner'
+  assert_contains "$(req stale)" 'no live owner' 'an X poll with no executable suppressed the wake'
+  mv "$HOME_DIR/bin/saved-x-poll.sh" "$HOME_DIR/bin/fm-x-poll.sh"
+  printf 'exit 1\n' >> "$HOME_DIR/state/x-watch.check.sh"
+  req own req-alpha check:x-watch 2>/dev/null && fail 'a modified X poll was accepted as owner'
+  assert_contains "$(req stale)" 'no live owner' 'a modified X poll suppressed the wake'
+  pass 'X poll owner: the watcher shim and trusted executable must remain valid'
+}
+
 test_fresh_primary_creates_state_only_after_scope_verification() {
   make_home fresh
   rmdir "$HOME_DIR/state"
@@ -547,6 +586,41 @@ check(repeated.message && repeated.message.details.ids[0] !== turnB.message.deta
 await commit(repeated, "queued B");
 check(guardCode() === 0, "a repeated delivery with fresh context was refused");
 
+const guardResult = () => spawnSync(`${home}/bin/fm-request.sh`, ["guard"], { encoding: "utf8" });
+const classifyLatest = () => request("classify", events().findLast(event => event.event === "message").id, "discussion");
+for (const content of ["steered", [{ type: "text", text: "steered block" }], [{ type: "image" }]]) {
+  const text = typeof content === "string" ? content : content[0].text ?? "";
+  await type(text);
+  await emit("message_end", { message: { role: "user", content } });
+  classifyLatest();
+  const refused = guardResult();
+  check(refused.status === 2, "a classified steering message ended without its request context");
+  check(refused.stderr.includes("please ship alpha"), "the steering refusal lost the open requests");
+  check(guardCode() === 0, "the steering refusal did not stand in for its receipt");
+}
+await type("/skill:stow steered");
+await emit("message_end", { message: { role: "custom", attribution: "user", customType: "skill", content: "expanded steered skill" } });
+classifyLatest();
+check(guardResult().status === 2, "a steered skill bypassed request context");
+check(guardCode() === 0, "the steered skill refusal did not release the guard");
+
+await type("batch A"); classifyLatest(); await type("batch B"); classifyLatest();
+const batch = await start("batch A\n\nbatch B");
+await emit("message_end", { message: { role: "user", content: "batch A" } });
+await emit("message_end", { message: { role: "user", content: "batch B" } });
+await emit("message_end", { message: { role: "custom", ...batch.message } });
+check(guardCode() === 0, "a batch with delivered request context was refused");
+for (const message of [
+  { role: "user", attribution: "agent", content: "agent continuation" },
+  { role: "user", content: "\u2063FIRSTMATE_OP: v1 watcher: notice" },
+  { role: "custom", attribution: "agent", customType: "notice", content: "notice" },
+]) {
+  await emit("message_end", { message });
+  check(guardCode() === 0, "an operational notice required a captain receipt");
+}
+await emit("message_end", { message: { role: "user", content: "subagent delivery" } }, sub);
+check(guardCode() === 0, "a subagent delivery required a primary receipt");
+
 await type("/model"); await type("!ls"); await type("plain"); await start("plain");
 await type("/new"); await emit("session_switch", {}); await start("seeded by omp");
 check(!request("list").includes("/model") && !request("list").includes("/new") && !request("list").includes("ls\n"), "an omp command was captured");
@@ -654,4 +728,6 @@ test_arm_registers_a_runnable_check
 test_claude_prompt_hook_captures_and_injects
 test_open_request_needs_supervision
 test_omp_extension_tracks_every_captain_input
+test_pr_poll_owners_use_watcher_authentication
+test_x_poll_owners_use_watcher_authentication
 test_session_start_leads_with_requests

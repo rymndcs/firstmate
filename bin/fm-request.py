@@ -192,7 +192,8 @@ def live_owners(owners):
 . "$1/fm-backend.sh"
 . "$1/fm-pr-lib.sh"
 . "$1/fm-check-lib.sh"
-state=$2; shift 2
+. "$1/fm-x-lib.sh"
+code=$1; state=$2; shift 2
 for owner; do
   kind=${owner%%:*}; name=${owner#*:}
   case "$kind" in
@@ -204,7 +205,15 @@ for owner; do
       [ -n "${target:-$window}" ] || continue
       [ "$(fm_backend_agent_state "$(fm_backend_of_meta "$meta")" "${target:-$window}" </dev/null)" = alive ] || continue
       ;;
-    check) fm_custom_check_registered "$state" "$name" || continue ;;
+    check)
+      if [ "$name" = x-watch ]; then
+        fmx_poll_shim_valid "$state/$name.check.sh" "$FM_HOME" "$FM_ROOT" \
+          && [ -f "$FM_ROOT/bin/fm-x-poll.sh" ] && [ ! -L "$FM_ROOT/bin/fm-x-poll.sh" ] || continue
+      elif ! fm_pr_poll_snapshot_capture "$state" "$name" "$code/fm-pr-poll.sh" \
+        && ! fm_custom_check_registered "$state" "$name"; then
+        continue
+      fi
+      ;;
     *) continue ;;
   esac
   printf '%s\n' "$owner"

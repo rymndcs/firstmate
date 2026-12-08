@@ -452,7 +452,7 @@ const ompOnlyCommand = new RegExp(`^/(?:fm-reset(?: |$)|(?:${[
 function registerRequestTracking(pi: ExtensionAPI) {
   const customType = "firstmate-requests";
   let inputSeen = false;
-  let prepared: { id: string; prompt: string } | undefined;
+  let prepared: string | undefined;
   const request = async (ctx: ExtensionContext, args: string[], stdin: string | null = null) => {
     const result = await run("fm-request.sh", args, stdin);
     if (result.stderr.trim() && result.code !== 2) ctx?.ui?.notify(result.stderr.trim(), "error");
@@ -482,9 +482,11 @@ function registerRequestTracking(pi: ExtensionAPI) {
     if (!isMainAgent(ctx) || event.reason === "revive") return;
     if (!inputSeen) await capture(event.prompt || "[image]", ctx);
     inputSeen = true;
-    prepared = { id: randomUUID(), prompt: event.prompt || "[image]" };
-    const injected = await inject(ctx, prepared.id, prepared.prompt);
+    const id = randomUUID();
+    prepared = undefined;
+    const injected = await inject(ctx, id, event.prompt || "[image]");
     if (!injected) return;
+    prepared = id;
     return { message: { customType, content: injected.content, display: false, details: { ids: injected.ids }, attribution: "agent" } };
   });
   // omp may discard a prepared message, so only its arrival in the conversation
@@ -494,11 +496,14 @@ function registerRequestTracking(pi: ExtensionAPI) {
     const message = event.message;
     if (message.role === "custom" && message.customType === customType) {
       const ids = (message.details as { ids?: string[] } | undefined)?.ids;
-      if (ids) await request(ctx, ["receipt", ...ids]);
-    } else if (prepared && (message.role === "user" || (message.role === "custom" && message.attribution === "user"))) {
-      const delivery = prepared;
-      prepared = undefined;
-      await request(ctx, ["delivered", delivery.id], delivery.prompt);
+      if (ids) {
+        if (prepared && ids.includes(prepared)) prepared = undefined;
+        await request(ctx, ["receipt", ...ids]);
+      }
+    } else if ((message.role === "user" && message.attribution !== "agent") || (message.role === "custom" && message.attribution === "user")) {
+      const text = typeof message.content === "string" ? message.content
+        : message.content.map(part => part.type === "text" ? part.text : "").join("\n");
+      await request(ctx, ["delivered", prepared ?? randomUUID()], text || "[image]");
     }
   });
   // What the captain types into a question dialog arrives as a tool result.
@@ -518,7 +523,9 @@ function registerRequestTracking(pi: ExtensionAPI) {
   // the captain interrupted or the provider failed is left alone; its messages
   // stay unclassified and the next turn is refused instead.
   pi.on("agent_end", async (event, ctx) => {
-    if (!isMainAgent(ctx) || (event.willContinue && !event.awaitingAsyncWork)) return;
+    if (!isMainAgent(ctx)) return;
+    prepared = undefined;
+    if (event.willContinue && !event.awaitingAsyncWork) return;
     const last = event.messages.findLast(message => message.role === "assistant");
     if (!last || last.stopReason === "aborted" || last.stopReason === "error" || ctx.hasPendingMessages()) return;
     const result = await request(ctx, ["guard"]);
