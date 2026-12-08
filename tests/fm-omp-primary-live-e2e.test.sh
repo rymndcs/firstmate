@@ -90,7 +90,8 @@ no_message_unclassified() {
 
 request_probe_classified() {
   jq -se '(map(select(.event == "message" and (.text | contains("OMP_REQUEST_PROBE"))))[0].id) as $id
-    | $id != null and any(.[]; .event == "injected" and (.ids | index($id)))
+    | (map(select(.event == "delivered" and (.text | contains("OMP_REQUEST_PROBE"))))[0].id) as $delivery
+    | $id != null and $delivery != null and any(.[]; .event == "injected" and (.ids | index($delivery)))
     and any(.[]; .event == "refused" and (.ids | index($id)))
     and any(.[]; .event == "classified" and .id == $id)' "$HOME_DIR/data/captain-messages.jsonl" >/dev/null 2>&1
 }

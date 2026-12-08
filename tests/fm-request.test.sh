@@ -33,11 +33,12 @@ req() {
     FM_HOME="$HOME_DIR" "$HOME_DIR/bin/fm-request.sh" "$@")
 }
 say() { printf '%s' "$1" | req capture; }
+DELIVERY=0
 deliver() {
-  local ids
-  ids=$(req inject | sed -n 1p)
-  # shellcheck disable=SC2086 # Line 1 is a list of plain m-ids.
-  req receipt $ids
+  DELIVERY=$((DELIVERY + 1))
+  printf 'fixture turn' | req inject "t$DELIVERY" >/dev/null
+  printf 'fixture turn' | req delivered "t$DELIVERY"
+  req receipt "t$DELIVERY"
 }
 guard() { OUT=$(req guard 2>&1); STATUS=$?; }
 stop() {
@@ -150,8 +151,9 @@ test_failed_turn_skips_only_the_request_check() {
 test_injection_receipt_is_required() {
   make_home receipt
   say 'hello' >/dev/null
-  OUT=$(req inject)
-  [ "$(printf '%s\n' "$OUT" | sed -n 1p)" = m1 ] || fail 'inject must name the messages it covers'
+  OUT=$(printf hello | req inject t1)
+  printf hello | req delivered t1
+  [ "$(printf '%s\n' "$OUT" | sed -n 1p)" = t1 ] || fail 'inject must name the delivered turn'
   assert_contains "$OUT" 'please ship alpha' 'inject must carry each request note'
   assert_contains "$OUT" 'req-alpha' 'inject must carry each request id'
   assert_contains "$OUT" 'owner: NONE' 'inject must carry each owner'
@@ -160,7 +162,7 @@ test_injection_receipt_is_required() {
   guard; expect_code 2 "$STATUS" 'a missing receipt must refuse the stop'
   assert_contains "$OUT" 'please ship alpha' 'the refusal must deliver the missed list'
   guard; expect_code 0 "$STATUS" 'the delivered list must release the next stop'
-  [ -z "$(req inject)" ] || fail 'inject repeated with no new captain message'
+  [ -z "$(printf '\xE2\x81\xA3FIRSTMATE_OP: v1 watcher: x' | req inject t2)" ] || fail 'operational input was injected'
   pass 'receipt: a turn without the injected list is refused once, with the list'
 }
 
@@ -249,6 +251,7 @@ test_damaged_line_never_hides_a_request() {
 
 test_request_closes_only_with_a_report() {
   make_home close
+  export FM_REQUEST_NOW=1796774400
   say hello >/dev/null; deliver; req classify m1 request req-alpha
   backlog
   assert_contains "$(req open)" 'please ship alpha' 'a removed item was forgotten'
@@ -262,11 +265,12 @@ test_request_closes_only_with_a_report() {
   [ -z "$(req open)" ] || fail 'a reported request stayed open'
   req classify m2 request req-alpha req-never 2>/dev/null && fail 'an id that was never a request was linked'
   req classify m2 request req-alpha || fail 'a request already closed with a report could not be linked'
-  printf 'ship it again' | FM_REQUEST_NOW=$(($(date +%s) + 60)) req capture >/dev/null
+  printf 'ship it again' | req capture >/dev/null
   req classify m3 request req-alpha 2>/dev/null && fail 'a new ask was linked to a request closed before it'
   [ ! -e "$HOME_DIR/state/.captain-requests-open" ] || fail 'supervision still needed with nothing open'
   backlog 'req-alpha - Ship alpha (repo: x)' 'Captain 2026-12-09: "please ship alpha"'
   assert_contains "$(req open)" 'owner: NONE' 'a request asked again stayed closed or kept its old owner'
+  unset FM_REQUEST_NOW
   pass 'close: a request leaves only with what was reported'
 }
 
@@ -315,28 +319,110 @@ test_stale_check_names_each_request_every_time() {
 }
 
 test_worker_owner_liveness() {
+  local verdict
   make_home worker
   mkdir "$HOME_DIR/fakebin"
-  printf '#!/usr/bin/env bash\n[ ! -e "%s/dead" ] && echo fm-w1\n' "$HOME_DIR" > "$HOME_DIR/fakebin/tmux"
+  cat > "$HOME_DIR/fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+  *list-windows*) echo fm-w1 ;;
+  *pane_tty*) : ;;
+  *pane_current_command*) cat "$FM_HOME/command" ;;
+esac
+SH
   chmod +x "$HOME_DIR/fakebin/tmux"
   printf 'window=s:fm-w1\nbackend=tmux\n' > "$HOME_DIR/state/w1.meta"
+  printf 'claude\n' > "$HOME_DIR/command"
   req own req-alpha task:w2 2>/dev/null && fail 'an unknown worker became an owner'
-  req own req-alpha task:w1 || fail 'a live worker was refused'
+  PATH="$HOME_DIR/fakebin:$PATH" req own req-alpha task:w1 || fail 'a live worker was refused'
   [ -z "$(PATH="$HOME_DIR/fakebin:$PATH" req stale)" ] || fail 'a live worker did not count as owner'
-  # A slow probe must not hold up the captain's next message.
-  printf '#!/usr/bin/env bash\nprintf hello | FM_HOME=%q %q capture >/dev/null; echo fm-w1\n' \
-    "$HOME_DIR" "$HOME_DIR/bin/fm-request.sh" > "$HOME_DIR/slow-tmux"
-  chmod +x "$HOME_DIR/slow-tmux"; mkdir "$HOME_DIR/slowbin"; mv "$HOME_DIR/slow-tmux" "$HOME_DIR/slowbin/tmux"
+  for verdict in bash unknown ''; do
+    printf '%s\n' "$verdict" > "$HOME_DIR/command"
+    PATH="$HOME_DIR/fakebin:$PATH" req own req-alpha task:w1 2>/dev/null && fail 'an unverified worker became an owner'
+    assert_contains "$(PATH="$HOME_DIR/fakebin:$PATH" req stale)" 'no live owner' 'an endpoint without a verified agent counted as owner'
+  done
+  printf 'backend=zellij\nwindow=w1\n' > "$HOME_DIR/state/w1.meta"
+  PATH="$HOME_DIR/fakebin:$PATH" req own req-alpha task:w1 2>/dev/null && fail 'an unverified backend counted as a live worker'
+  assert_contains "$(PATH="$HOME_DIR/fakebin:$PATH" req stale)" 'no live owner' 'an unverified backend suppressed the wake'
+  printf 'window=s:fm-w1\nbackend=tmux\n' > "$HOME_DIR/state/w1.meta"
+  printf 'claude\n' > "$HOME_DIR/command"
+  cp "$HOME_DIR/fakebin/tmux" "$HOME_DIR/tmux-probe"
+  mkdir "$HOME_DIR/slowbin"
+  printf '#!/usr/bin/env bash\nprintf hello | FM_HOME=%q %q capture >/dev/null; exec %q "$@"\n' \
+    "$HOME_DIR" "$HOME_DIR/bin/fm-request.sh" "$HOME_DIR/tmux-probe" > "$HOME_DIR/slowbin/tmux"
+  chmod +x "$HOME_DIR/slowbin/tmux"
   [ -z "$(PATH="$HOME_DIR/slowbin:$PATH" req stale)" ] || fail 'the owner probe blocked message capture'
   assert_contains "$(req list)" 'hello' 'a message typed during the owner probe was lost'
-  : > "$HOME_DIR/dead"
-  assert_contains "$(PATH="$HOME_DIR/fakebin:$PATH" req stale)" 'no live owner' 'a dead worker still counted as owner'
-  rm -f "${HOME_DIR:?}/dead"
+  backlog 'req-w1 - Implicit worker' 'please ship w1'
+  mv "$HOME_DIR/state/w1.meta" "$HOME_DIR/state/req-w1.meta"
+  printf 'bash\n' > "$HOME_DIR/command"
+  assert_contains "$(PATH="$HOME_DIR/fakebin:$PATH" req stale)" 'req-w1 (no live owner' 'an implicit idle-shell owner suppressed its wake'
+  printf 'claude\n' > "$HOME_DIR/command"
   printf 'working: x\n' > "$HOME_DIR/state/w1.status"
   touch -t 203001010000 "$HOME_DIR/state/w1.status"
-  [ -z "$(PATH="$HOME_DIR/fakebin:$PATH" FM_REQUEST_NOW=$(($(date +%s) + 50000)) req stale)" ] \
-    || fail "the worker's own status line was not progress"
-  pass 'worker owner: needs a live endpoint; its status lines are progress'
+  OUT=$(PATH="$HOME_DIR/fakebin:$PATH" FM_REQUEST_NOW=$(($(date +%s) + 50000)) req stale)
+  assert_not_contains "$OUT" 'req-alpha (no live owner, no progress' "the worker's status line was not progress"
+  pass 'worker owner: only verified agents count; status lines are progress'
+}
+
+test_check_owner_requires_current_registration() {
+  make_home check-owner
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$HOME_DIR/state/step.check.sh"
+  chmod 700 "$HOME_DIR/state/step.check.sh"
+  req own req-alpha check:step 2>/dev/null && fail 'an unregistered check became an owner'
+  FM_HOME="$HOME_DIR" "$HOME_DIR/bin/fm-check-register.sh" step >/dev/null || fail 'check registration failed'
+  req own req-alpha check:step || fail 'a registered check was refused'
+  [ -z "$(req stale)" ] || fail 'a registered check did not count as owner'
+  printf 'exit 1\n' >> "$HOME_DIR/state/step.check.sh"
+  assert_contains "$(req stale)" 'no live owner' 'an edited check suppressed the wake'
+  req own req-alpha check:step 2>/dev/null && fail 'an edited check became an owner'
+  pass 'check owner: registration must still match its executable'
+}
+
+test_fresh_primary_creates_state_only_after_scope_verification() {
+  make_home fresh
+  rmdir "$HOME_DIR/state"
+  OUT=$(printf '{"prompt":"first message"}' | FM_HOME="$HOME_DIR" "$HOME_DIR/bin/fm-captain-hold-prompt.sh")
+  assert_contains "$OUT" 'please ship alpha' 'a fresh Claude primary did not inject requests'
+  assert_contains "$(req list)" 'first message' 'a fresh Claude primary lost its first message'
+  make_home fresh-direct
+  rmdir "$HOME_DIR/state"
+  [ "$(say first)" = m1 ] || fail 'capture required state before checkout verification'
+  make_home fresh-excluded
+  git -C "$HOME_DIR" add AGENTS.md bin && git -C "$HOME_DIR" commit -qm base
+  git -C "$HOME_DIR" worktree add -q "$HOME_DIR/task"
+  printf '{"prompt":"excluded"}' | FM_HOME="$HOME_DIR/task" "$HOME_DIR/task/bin/fm-captain-hold-prompt.sh" >/dev/null
+  assert_absent "$HOME_DIR/task/state" 'a task worktree created state'
+  printf excluded | FM_HOME="$HOME_DIR/task" "$HOME_DIR/task/bin/fm-request.sh" capture >/dev/null
+  assert_absent "$HOME_DIR/task/state" 'direct task capture created state'
+  rmdir "$HOME_DIR/state"
+  printf 'mate-a\n' > "$HOME_DIR/.fm-secondmate-home"
+  printf '{"prompt":"excluded"}' | FM_HOME="$HOME_DIR" "$HOME_DIR/bin/fm-captain-hold-prompt.sh" >/dev/null
+  say excluded >/dev/null
+  assert_absent "$HOME_DIR/state" 'a secondmate home created capture state'
+  pass 'fresh capture: verified primary creates state, excluded homes remain inert'
+}
+
+test_delivery_receipts_are_turn_scoped() {
+  make_home turn-receipts
+  say A >/dev/null; say B >/dev/null
+  printf A | req inject tA >/dev/null
+  printf A | req delivered tA
+  req receipt tA
+  OUT=$(cat "$HOME_DIR/data/captain-messages.jsonl")
+  assert_not_contains "$OUT" '"ids": ["m2"]' 'A receipted queued B'
+  req progress req-alpha 'changed after A'
+  OUT=$(printf B | req inject tB)
+  assert_contains "$OUT" 'please ship alpha' 'B did not get current requests'
+  printf B | req delivered tB
+  req classify m1 discussion; req classify m2 discussion
+  guard; expect_code 2 "$STATUS" 'A receipt released B without B context'
+  guard; expect_code 0 "$STATUS" 'the refusal context did not release B'
+  OUT=$(printf B | req inject tB2)
+  assert_contains "$OUT" 'please ship alpha' 'redelivered B skipped current requests'
+  printf B | req delivered tB2
+  guard; expect_code 2 "$STATUS" 'an earlier receipt released a repeated delivery'
+  pass 'delivery receipts: queued and repeated messages each need their own context'
 }
 
 test_arm_registers_a_runnable_check() {
@@ -369,7 +455,7 @@ test_omp_extension_tracks_every_captain_input() {
   mkdir -p "$HOME_DIR/.omp/extensions"
   cp "$ROOT/.omp/extensions/fm-primary-omp.ts" "$HOME_DIR/.omp/extensions/"
   OUT=$(cd "$HOME_DIR" && FM_HOME="$HOME_DIR" node --experimental-strip-types --no-warnings --input-type=module 2>&1 <<'JS'
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 const home = process.env.FM_HOME;
 const handlers = new Map();
@@ -393,6 +479,11 @@ const answer = { role: "assistant", stopReason: "stop", content: [] };
 const end = (extra = {}, last = answer) => emit("agent_end", { messages: [last], ...extra });
 const type = text => emit("input", { text, source: "interactive" });
 const start = prompt => emit("before_agent_start", { reason: "prompt", prompt });
+const events = () => readFileSync(`${home}/data/captain-messages.jsonl`, "utf8").trim().split("\n").map(JSON.parse);
+const commit = async (prepared, prompt) => {
+  await emit("message_end", { message: { role: "user", content: [{ type: "text", text: prompt }] } });
+  await emit("message_end", { message: { role: "custom", ...prepared.message } });
+};
 
 const sub = { ...ctx, agent: { kind: "sub" } };
 await emit("input", { text: "subagent work", source: "rpc" }, sub);
@@ -408,9 +499,11 @@ check(request("list").includes("ship $& gamma"), "typed text was not recorded be
 const prepared = await start("ship $& gamma");
 check(prepared.message.content.includes("please ship alpha"), "open requests were not injected");
 check(prepared.message.display === false, "the injected list would clutter the transcript");
-check((await start("ship $& gamma")).message, "a discarded preparation counted as delivered");
-await emit("message_end", { message: { role: "custom", ...prepared.message } });
-check(!(await start("automatic continuation")), "an agent turn with no captain message was injected");
+const retried = await start("ship $& gamma");
+check(retried.message, "a discarded preparation counted as delivered");
+check(!events().some(event => event.event === "delivered"), "a discarded preparation was recorded as delivered");
+await commit(retried, "ship $& gamma");
+await start("automatic continuation");
 check(!request("list").includes("automatic continuation"), "omp's own prompt was captured");
 
 await end({ willContinue: true });
@@ -436,12 +529,30 @@ request("classify", "m1", "discussion"); request("classify", "m2", "request", "r
 await end({ willContinue: true, awaitingAsyncWork: true });
 check(sent.length === 1, "a classified turn was refused");
 
+await type("queued A"); await type("queued B");
+const turnA = await start("queued A");
+await commit(turnA, "queued A");
+check(events().filter(event => event.event === "delivered").at(-1).text === "queued A", "A recorded B as delivered");
+writeFileSync(`${home}/data/backlog.md`, "## Queued\n- [ ] req-alpha - Ship alpha\n  please ship alpha: changed after A\n");
+const turnB = await start("queued B");
+check(turnB.message.content.includes("changed after A"), "B reused the request context from A");
+request("classify", "m3", "discussion"); request("classify", "m4", "discussion");
+await emit("message_end", { message: { role: "user", content: "queued B" } });
+const guardCode = () => spawnSync(`${home}/bin/fm-request.sh`, ["guard"]).status;
+check(guardCode() === 2, "A's receipt released B without B's context");
+await emit("message_end", { message: { role: "custom", ...turnB.message } });
+check(guardCode() === 0, "B's own context did not release the guard");
+const repeated = await start("queued B");
+check(repeated.message && repeated.message.details.ids[0] !== turnB.message.details.ids[0], "a repeated message reused its earlier receipt");
+await commit(repeated, "queued B");
+check(guardCode() === 0, "a repeated delivery with fresh context was refused");
+
 await type("/model"); await type("!ls"); await type("plain"); await start("plain");
 await type("/new"); await emit("session_switch", {}); await start("seeded by omp");
 check(!request("list").includes("/model") && !request("list").includes("/new") && !request("list").includes("ls\n"), "an omp command was captured");
 const lastRecorded = () => readFileSync(`${home}/data/captain-messages.jsonl`, "utf8").trim().split("\n")
   .map(line => JSON.parse(line)).findLast(event => event.event === "message").text;
-for (const handled of ["/model", "/model opus", "/model:opus", "/settings", "/compact", "/fm-reset", "/fm-reset 1234"]) {
+for (const handled of ["/model", "/model opus", "/model:opus", "/new", "/delete", "/settings", "/compact", "/fm-reset", "/fm-reset 1234"]) {
   await type(handled); await type("hello"); await start("hello");
   await start("seeded by omp");
   check(lastRecorded() === "hello", `${handled} was recorded`);
@@ -449,15 +560,24 @@ for (const handled of ["/model", "/model opus", "/model:opus", "/settings", "/co
   check(lastRecorded() === "/skill:stow again", `${handled} was recorded with another command`);
 }
 for (const words of ["/settings are wrong, fix them", "/compact keep the plan", "/modelling question", "/afk", "/queue ship it",
-  "/fm-reset: it is broken, fix it", "/fm-reset\nis broken, fix it"]) {
-  await type(words); await type("steer"); await start("steer"); await start("text omp made of it");
-  check(lastRecorded() === words, `${words} was lost`);
+  "/new explain this", "/delete explain this", "/fm-reset: it is broken, fix it", "/fm-reset\nis broken, fix it"]) {
+  await type(words);
+  check(lastRecorded() === words, `${words} was not captured when typed`);
+  await type("steer"); await start("steer"); await start("text omp made of it");
+  check(events().some(event => event.event === "message" && event.text === words), `${words} was lost`);
 }
+const beforeSlash = events().filter(event => event.event === "message").length;
+await type("/first request"); await type("/second request");
+check(events().filter(event => event.event === "message").length === beforeSlash + 2, "slash messages were buffered or joined");
+await emit("session_switch", {});
+check(request("list").includes("/first request") && request("list").includes("/second request"), "a session switch lost slash input");
 await type("/skill:stow now"); await type("steer"); await start("steer"); await start("expanded skill text");
 check(request("list").includes("/skill:stow now"), "a delivered slash command was lost");
+await type("queued behind dialog");
 const asked = await emit("tool_result", { toolName: "ask", isError: false, toolCallId: "c", content: [{ type: "text", text: "Other: use blue" }] });
 check(request("list").includes("use blue"), "an answer typed in a question dialog was lost");
 check(asked.additionalContext.includes("please ship alpha"), "a dialog answer was not followed by the open requests");
+check(events().filter(event => event.event === "delivered").at(-1).text === "Other: use blue", "a dialog answer delivered queued input");
 
 await type(""); await start("");
 check(request("list").includes("[image]"), "an image-only message was lost");
@@ -527,6 +647,9 @@ test_request_closes_only_with_a_report
 test_close_writes_the_note_through_tasks_axi
 test_stale_check_names_each_request_every_time
 test_worker_owner_liveness
+test_check_owner_requires_current_registration
+test_fresh_primary_creates_state_only_after_scope_verification
+test_delivery_receipts_are_turn_scoped
 test_arm_registers_a_runnable_check
 test_claude_prompt_hook_captures_and_injects
 test_open_request_needs_supervision

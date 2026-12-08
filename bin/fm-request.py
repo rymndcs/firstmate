@@ -23,6 +23,7 @@ ITEM = re.compile(r'[-*]\s+(?:\[[ xX]\]\s+)?(req-\S+)\s*(?:-\s+)?(.*)')
 OPEN_STATES = {'In flight', 'Queued'}
 EVENT_FIELDS = {
     'message': {'id': str, 'text': str},
+    'delivered': {'id': str, 'text': str},
     'injected': {'ids': list},
     'classified': {'id': str, 'as': str, 'refs': list},
     'seen': {'id': str, 'title': str, 'body': str, 'state': str},
@@ -71,7 +72,8 @@ class Ledger:
             raw = self.file.read()
         self.torn = bool(raw) and not raw.endswith(b'\n')
         self.messages, self.receipts, self.classified = {}, set(), set()
-        self.requests, self.damaged = {}, []
+        self.requests, self.damaged, self.deliveries = {}, [], {}
+        self.order = 0
         for number, line in enumerate(raw.split(b'\n'), 1):
             if not line.strip():
                 continue
@@ -91,8 +93,11 @@ class Ledger:
 
     def apply(self, event):
         kind, at = event['event'], event['at']
+        self.order += 1
         if kind == 'message':
-            self.messages[event['id']] = event
+            self.messages[event['id']] = {**event, 'order': self.order}
+        elif kind == 'delivered':
+            self.deliveries[event['id']] = event
         elif kind == 'injected':
             self.receipts.update(event['ids'])
         elif kind == 'classified':
@@ -111,7 +116,7 @@ class Ledger:
             elif kind == 'progress':
                 request.update(moved=at)
             else:
-                request['closed'] = at
+                request['closed'] = self.order
 
     def append(self, kind, **fields):
         event = {'event': kind, 'at': NOW, **fields}
@@ -134,7 +139,7 @@ class Ledger:
         return [m for i, m in self.messages.items() if i not in self.classified]
 
     def unreceipted(self):
-        return [i for i in self.messages if i not in self.receipts]
+        return [i for i in self.deliveries if i not in self.receipts]
 
 
 def backlog_requests():
@@ -182,20 +187,31 @@ def owner_of(request_id, request):
     return f'task:{request_id}' if (STATE / f'{request_id}.meta').exists() else None
 
 
-def live_workers(task_ids):
-    """Worker ids whose recorded endpoint answers; an unanswered probe is not live."""
+def live_owners(owners):
     script = r'''
-. "$1/fm-backend.sh"; state=$2; shift 2
-for id; do
-  meta="$state/$id.meta"
-  [ -f "$meta" ] || continue
-  window=$(fm_meta_get "$meta" window)
-  target=$(fm_backend_target_of_meta "$meta")
-  [ -n "$window" ] && fm_backend_target_exists "$(fm_backend_of_meta "$meta")" "${target:-$window}" "fm-$id" </dev/null && echo "$id"
+. "$1/fm-backend.sh"
+. "$1/fm-pr-lib.sh"
+. "$1/fm-check-lib.sh"
+state=$2; shift 2
+for owner; do
+  kind=${owner%%:*}; name=${owner#*:}
+  case "$kind" in
+    task)
+      meta="$state/$name.meta"
+      [ -f "$meta" ] || continue
+      window=$(fm_meta_get "$meta" window)
+      target=$(fm_backend_target_of_meta "$meta")
+      [ -n "${target:-$window}" ] || continue
+      [ "$(fm_backend_agent_state "$(fm_backend_of_meta "$meta")" "${target:-$window}" </dev/null)" = alive ] || continue
+      ;;
+    check) fm_custom_check_registered "$state" "$name" || continue ;;
+    *) continue ;;
+  esac
+  printf '%s\n' "$owner"
 done'''
-    if not task_ids:
+    if not owners:
         return set()
-    command = ['bash', '-c', script, '_', str(BIN), str(STATE), *sorted(task_ids)]
+    command = ['bash', '-c', script, '_', str(BIN), str(STATE), *sorted(owners)]
     try:
         out = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=PROBE_SECS).stdout
     except subprocess.TimeoutExpired as error:
@@ -207,18 +223,16 @@ def stale(ledger):
     owed = open_requests(ledger, record=True)
     owners = {i: (owner_of(i, r) or ':').split(':', 1) for i, r in owed.items()}
     ledger.release()
-    workers = live_workers({name for kind, name in owners.values() if kind == 'task'})
+    live = live_owners({f'{kind}:{name}' for kind, name in owners.values() if kind in ('task', 'check')})
     reasons = []
     for request_id, request in owed.items():
         kind, name = owners[request_id]
-        live = {'task': lambda: name in workers,
-                'check': lambda: (STATE / f'{name}.check.sh').exists(),
-                'until': lambda: scheduled_at(name) > NOW}.get(kind, lambda: False)()
+        owned = scheduled_at(name) > NOW if kind == 'until' else f'{kind}:{name}' in live
         moved = request['moved']
         status = STATE / f'{name}.status'
         if kind == 'task' and status.exists():
             moved = max(moved, status.stat().st_mtime)
-        why = [] if live else ['no live owner']
+        why = [] if owned else ['no live owner']
         if NOW - moved >= STALE_SECS:
             why.append(f'no progress for {int(NOW - moved) // 3600}h')
         if not request['listed']:
@@ -272,9 +286,8 @@ def guard(ledger):
     parts = ['TURN CANNOT END YET - captain request tracking (bin/fm-request.sh --help)']
     if missed:
         ledger.append('injected', ids=missed)
-        parts += ['The open requests were not shown to you before you answered. Read them now and correct your answer if they change it.',
-                  requests_text(owed)]
-    parts.append(messages_text(ledger))
+        parts.append('The open requests were not shown to you before you answered. Read them now and correct your answer if they change it.')
+    parts += [requests_text(owed), messages_text(ledger)]
     print('\n'.join(p for p in parts if p), file=sys.stderr)
     return 2
 
@@ -285,8 +298,8 @@ def classify(ledger, message_id, kind, *refs):
     if kind == 'request':
         # A request closed before the message came cannot be what it asks for.
         owed = open_requests(ledger, record=True)
-        asked = ledger.messages[message_id]['at']
-        missing = [r for r in refs if r not in owed and ledger.requests.get(r, {}).get('closed', 0) < asked]
+        asked = ledger.messages[message_id]['order']
+        missing = [r for r in refs if r not in owed and ledger.requests.get(r, {}).get('closed', 0) <= asked]
         if missing or not refs:
             raise Refused(f'a request needs an open req- backlog item, or one closed since the message; not valid: {" ".join(missing) or "(none given)"}')
     elif kind == 'decision':
@@ -310,7 +323,7 @@ def own(ledger, request_id, owner):
             scheduled_at(name)
         except ValueError:
             raise Refused('until: needs a local time as YYYY-MM-DDTHH:MM') from None
-    elif kind not in ('task', 'check') or not (STATE / f'{name}.{"meta" if kind == "task" else "check.sh"}').is_file():
+    elif owner not in live_owners({owner}):
         raise Refused('an owner is task:<live worker>, check:<registered check> or until:<time>')
     ledger.append('own', id=request_id, owner=owner)
 
@@ -348,10 +361,14 @@ def main(command, *args):
         ledger.append('message', id=message_id, text=sys.stdin.buffer.read().decode('utf-8', 'replace'))
         print(message_id)
     elif command == 'inject':
-        missed = ledger.unreceipted()
-        if missed:
-            parts = [requests_text(open_requests(ledger, record=True)), messages_text(ledger)]
-            print('\n'.join([' '.join(missed), *filter(None, parts)]))
+        if len(args) != 1:
+            raise Refused('inject needs a delivery id')
+        parts = [requests_text(open_requests(ledger, record=True)), messages_text(ledger)]
+        print('\n'.join([args[0], *filter(None, parts)]) if any(parts) else args[0] + '\nNo open captain requests.')
+    elif command == 'delivered':
+        if len(args) != 1:
+            raise Refused('delivered needs a delivery id')
+        ledger.append('delivered', id=args[0], text=sys.stdin.buffer.read().decode('utf-8', 'replace'))
     elif command == 'receipt':
         ledger.append('injected', ids=list(args))
     elif command in ('open', 'list'):

@@ -434,28 +434,25 @@ function registerWatchReset(pi: ExtensionAPI, root: string, home: string, state:
 // Slash commands omp 19.4.9 always runs itself, so they never reach the model:
 // the first group with or without arguments, the second only bare, because omp
 // sends some of those to the model as text when words follow. Leave out any
-// command that can pass words on (/queue, /force, /plan); an unlisted command
-// is recorded with the next delivered one, which is noise but never a loss.
+// command that can pass words on (/queue, /force, /plan).
 // omp ends an extension command such as /fm-reset only at a space, and sends
 // "/fm-reset: ..." to the model.
 const ompOnlyCommand = new RegExp(`^/(?:fm-reset(?: |$)|(?:${[
   "model", "models", "switch", "effort", "slow", "sampling", "rename", "usage", "memory", "jobs",
   "session", "mcp", "export", "dump", "stats", "changelog", "move", "cd", "shake", "pin", "unpin",
 ].join("|")})(?:[\\s:]|$)|(?:${[
-  "settings", "compact", "handoff", "clear", "fresh", "context", "copy", "open", "login", "logout", "debug", "resume",
+  "new", "delete", "settings", "compact", "handoff", "clear", "fresh", "context", "copy", "open", "login", "logout", "debug", "resume",
   "fork", "branch", "rewind", "tree", "hotkeys", "tools", "extensions", "status", "agents", "hub", "subagents", "skills",
 ].join("|")})$)`);
 
 // Captain request tracking; bin/fm-request.sh owns every rule, this only maps
 // omp's events onto it. Text is recorded when typed, before omp can queue or
-// drop it. Two inputs are recorded at delivery instead: a slash command, because
-// omp consumes its own commands without a turn, and a command-line prompt,
-// which omp never sends through the input event. "!" lines are shell commands.
+// drop it. A command-line prompt is recorded at delivery because omp never
+// sends it through the input event. "!" lines are shell commands.
 function registerRequestTracking(pi: ExtensionAPI) {
   const customType = "firstmate-requests";
   let inputSeen = false;
-  let slash: string[] = [];
-  let typed: string[] = [];
+  let prepared: { id: string; prompt: string } | undefined;
   const request = async (ctx: ExtensionContext, args: string[], stdin: string | null = null) => {
     const result = await run("fm-request.sh", args, stdin);
     if (result.stderr.trim() && result.code !== 2) ctx?.ui?.notify(result.stderr.trim(), "error");
@@ -465,56 +462,53 @@ function registerRequestTracking(pi: ExtensionAPI) {
     const result = await request(ctx, ["capture"], text);
     if (result.code !== 0) ctx?.ui?.notify("Your last message was NOT recorded by request tracking.", "error");
   };
-  const inject = async (ctx: ExtensionContext) => {
-    const { stdout } = await request(ctx, ["inject"]);
+  const inject = async (ctx: ExtensionContext, id: string, prompt: string) => {
+    const { stdout } = await request(ctx, ["inject", id], prompt);
     const end = stdout.indexOf("\n");
     return end < 0 ? undefined : { ids: stdout.slice(0, end).split(" "), content: stdout.slice(end + 1).trim() };
   };
 
-  // A command that switched sessions, such as /new, was consumed by omp.
   pi.on("session_switch", (_event, ctx) => {
-    if (isMainAgent(ctx)) slash = [];
+    if (isMainAgent(ctx)) prepared = undefined;
   });
   pi.on("input", async (event, ctx) => {
     if (!isMainAgent(ctx)) return;
     inputSeen = true;
     const text = event.text.trim();
     if (text.startsWith("!") || ompOnlyCommand.test(text)) return;
-    if (text.startsWith("/")) {
-      slash.push(text);
-      return;
-    }
-    typed.push(text);
-    await capture(text || "[image]", ctx);
+    await capture(event.text || "[image]", ctx);
   });
   pi.on("before_agent_start", async (event, ctx) => {
     if (!isMainAgent(ctx) || event.reason === "revive") return;
-    const rest = typed.reduce((prompt, text) => prompt.replace(text, () => ""), event.prompt).trim();
-    const undelivered = typed.filter(text => !event.prompt.includes(text));
-    const late = inputSeen ? slash.join("\n") : event.prompt;
+    if (!inputSeen) await capture(event.prompt || "[image]", ctx);
     inputSeen = true;
-    typed = undelivered;
-    if (rest && late) {
-      slash = [];
-      await capture(late, ctx);
-    }
-    const injected = await inject(ctx);
+    prepared = { id: randomUUID(), prompt: event.prompt || "[image]" };
+    const injected = await inject(ctx, prepared.id, prepared.prompt);
     if (!injected) return;
     return { message: { customType, content: injected.content, display: false, details: { ids: injected.ids }, attribution: "agent" } };
   });
   // omp may discard a prepared message, so only its arrival in the conversation
   // is the receipt.
   pi.on("message_end", async (event, ctx) => {
+    if (!isMainAgent(ctx)) return;
     const message = event.message;
-    if (message.role !== "custom" || message.customType !== customType) return;
-    const ids = (message.details as { ids?: string[] } | undefined)?.ids;
-    if (ids) await request(ctx, ["receipt", ...ids]);
+    if (message.role === "custom" && message.customType === customType) {
+      const ids = (message.details as { ids?: string[] } | undefined)?.ids;
+      if (ids) await request(ctx, ["receipt", ...ids]);
+    } else if (prepared && (message.role === "user" || (message.role === "custom" && message.attribution === "user"))) {
+      const delivery = prepared;
+      prepared = undefined;
+      await request(ctx, ["delivered", delivery.id], delivery.prompt);
+    }
   });
   // What the captain types into a question dialog arrives as a tool result.
   pi.on("tool_result", async (event, ctx) => {
     if (!isMainAgent(ctx) || event.toolName !== "ask" || event.isError) return;
-    await capture(event.content.map(part => part.type === "text" ? part.text : "").join("\n"), ctx);
-    const injected = await inject(ctx);
+    const text = event.content.map(part => part.type === "text" ? part.text : "").join("\n");
+    await capture(text, ctx);
+    const id = randomUUID();
+    await request(ctx, ["delivered", id], text);
+    const injected = await inject(ctx, id, text);
     if (!injected) return;
     await request(ctx, ["receipt", ...injected.ids]);
     return { additionalContext: injected.content };

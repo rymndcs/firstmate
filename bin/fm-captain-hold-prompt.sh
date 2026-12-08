@@ -13,7 +13,8 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 # shellcheck source=bin/fm-operational-input.sh
 . "$SCRIPT_DIR/fm-operational-input.sh"
 payload=$(cat 2>/dev/null) || exit 0
-fm_primary_scope_matches "$FM_ROOT" "$STATE" || exit 0
+fm_primary_checkout_matches "$FM_ROOT" || exit 0
+fm_root_is_secondmate_home "$FM_HOME" && exit 0
 prompt=$(printf '%s' "$payload" | jq -er '.prompt | select(type == "string")' 2>/dev/null) || exit 0
 fm_operational_input_any "$prompt" && exit 0
 printf '%s' "$prompt" | "$SCRIPT_DIR/fm-request.sh" prompt 2>&1
