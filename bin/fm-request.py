@@ -21,10 +21,40 @@ STALE_SECS = int(os.environ.get('FM_REQUEST_STALE_SECS') or 43200)
 PROBE_SECS = 20
 ITEM = re.compile(r'[-*]\s+(?:\[[ xX]\]\s+)?(req-\S+)\s*(?:-\s+)?(.*)')
 OPEN_STATES = {'In flight', 'Queued'}
+EVENT_FIELDS = {
+    'message': {'id': str, 'text': str},
+    'injected': {'ids': list},
+    'classified': {'id': str, 'as': str, 'refs': list},
+    'seen': {'id': str, 'title': str, 'body': str, 'state': str},
+    'own': {'id': str, 'owner': str},
+    'progress': {'id': str},
+    'closed': {'id': str},
+    'refused': {},
+}
+NAMED_REQUEST = re.compile(rb'"id": "(req-[^"\\\s]+)"')
 
 
 class Refused(Exception):
     """The command is invalid for the current records."""
+
+
+def scheduled_at(value):
+    return datetime.datetime.strptime(value, '%Y-%m-%dT%H:%M').timestamp()
+
+
+def parse_event(line):
+    """The event on a ledger line; ValueError, KeyError or TypeError when the line is damaged."""
+    event = json.loads(line)
+    fields = {'at': int, **EVENT_FIELDS[event['event']]}
+    if not all(isinstance(event[name], kind) for name, kind in fields.items()):
+        raise ValueError('wrong field type')
+    if event['event'] == 'message' and not re.fullmatch(r'm\d+', event['id']):
+        raise ValueError('not a message id')
+    if event['event'] == 'own':
+        kind, name = event['owner'].split(':', 1)
+        if kind == 'until':
+            scheduled_at(name)
+    return event
 
 
 class Ledger:
@@ -46,9 +76,18 @@ class Ledger:
             if not line.strip():
                 continue
             try:
-                self.apply(json.loads(line))
+                self.apply(parse_event(line))
             except (ValueError, KeyError, TypeError):
                 self.damaged.append(number)
+                named = NAMED_REQUEST.search(line)
+                if named:
+                    self.request(named[1].decode('utf-8', 'replace'), NOW)
+
+    def request(self, request_id, at):
+        """The request's record, usable even when the line that described it is lost."""
+        return self.requests.setdefault(request_id, {
+            'title': '(its ledger line is damaged)', 'body': '', 'state': None,
+            'since': at, 'moved': at, 'owner': None, 'closed': False})
 
     def apply(self, event):
         kind, at = event['event'], event['at']
@@ -58,8 +97,11 @@ class Ledger:
             self.receipts.update(event['ids'])
         elif kind == 'classified':
             self.classified.add(event['id'])
+            if event['as'] == 'request':
+                for request_id in event['refs']:
+                    self.request(request_id, at)
         elif kind in ('seen', 'own', 'progress', 'closed'):
-            request = self.requests.setdefault(event['id'], {'since': at, 'owner': None, 'closed': False})
+            request = self.request(event['id'], at)
             if kind == 'seen':
                 if request['closed']:
                     request.update(since=at, owner=None, closed=False)
@@ -69,7 +111,7 @@ class Ledger:
             elif kind == 'progress':
                 request.update(moved=at)
             else:
-                request['closed'] = True
+                request['closed'] = at
 
     def append(self, kind, **fields):
         event = {'event': kind, 'at': NOW, **fields}
@@ -161,10 +203,6 @@ done'''
     return set(out.decode().split())
 
 
-def scheduled_at(value):
-    return datetime.datetime.strptime(value, '%Y-%m-%dT%H:%M').timestamp()
-
-
 def stale(ledger):
     owed = open_requests(ledger, record=True)
     owners = {i: (owner_of(i, r) or ':').split(':', 1) for i, r in owed.items()}
@@ -245,10 +283,12 @@ def classify(ledger, message_id, kind, *refs):
     if message_id not in ledger.messages:
         raise Refused(f'no captain message {message_id}; see fm-request.sh list')
     if kind == 'request':
+        # A request closed before the message came cannot be what it asks for.
         owed = open_requests(ledger, record=True)
-        missing = [r for r in refs if r not in owed]
+        asked = ledger.messages[message_id]['at']
+        missing = [r for r in refs if r not in owed and ledger.requests.get(r, {}).get('closed', 0) < asked]
         if missing or not refs:
-            raise Refused(f'a request needs an open req- backlog item; not open: {" ".join(missing) or "(none given)"}')
+            raise Refused(f'a request needs an open req- backlog item, or one closed since the message; not valid: {" ".join(missing) or "(none given)"}')
     elif kind == 'decision':
         if len(refs) != 1 or not (HOME / refs[0]).is_file():
             raise Refused('a decision needs the path of the file that records it')

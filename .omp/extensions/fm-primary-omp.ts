@@ -431,6 +431,19 @@ function registerWatchReset(pi: ExtensionAPI, root: string, home: string, state:
   };
 }
 
+// Slash commands omp 19.4.9 always runs itself, so they never reach the model:
+// the first group with or without arguments, the second only bare, because omp
+// sends some of those to the model as text when words follow. Leave out any
+// command that can pass words on (/queue, /force, /plan); an unlisted command
+// is recorded with the next delivered one, which is noise but never a loss.
+const ompOnlyCommand = new RegExp(`^/(?:(?:${[
+  "fm-reset", "model", "models", "switch", "effort", "slow", "sampling", "rename", "usage", "memory", "jobs",
+  "session", "mcp", "export", "dump", "stats", "changelog", "move", "cd", "shake", "pin", "unpin",
+].join("|")})(?:[\\s:]|$)|(?:${[
+  "settings", "compact", "handoff", "clear", "fresh", "context", "copy", "open", "login", "logout", "debug", "resume",
+  "fork", "branch", "rewind", "tree", "hotkeys", "tools", "extensions", "status", "agents", "hub", "subagents", "skills",
+].join("|")})$)`);
+
 // Captain request tracking; bin/fm-request.sh owns every rule, this only maps
 // omp's events onto it. Text is recorded when typed, before omp can queue or
 // drop it. Two inputs are recorded at delivery instead: a slash command, because
@@ -464,7 +477,7 @@ function registerRequestTracking(pi: ExtensionAPI) {
     if (!isMainAgent(ctx)) return;
     inputSeen = true;
     const text = event.text.trim();
-    if (text.startsWith("!")) return;
+    if (text.startsWith("!") || ompOnlyCommand.test(text)) return;
     if (text.startsWith("/")) {
       slash.push(text);
       return;

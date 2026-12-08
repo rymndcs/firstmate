@@ -99,6 +99,7 @@ test_guard_refuses_until_each_message_is_classified() {
   guard; expect_code 0 "$STATUS" 'classified messages must release the stop'
   say decided >/dev/null; deliver; : > "$HOME_DIR/data/d.md"
   req classify m3 decision data/d.md || fail 'a recorded decision was refused'
+  assert_not_contains "$(req open)" 'data/d.md' 'a decision record was listed as a request'
   guard; [ "$STATUS" = 0 ] || fail "a recorded decision must release the stop: $OUT"
   pass 'guard: every message needs a valid classification'
 }
@@ -187,6 +188,49 @@ test_damaged_line_keeps_enforcing() {
   pass 'damaged ledger line: reported, the rest still enforced'
 }
 
+test_damaged_line_never_hides_a_request() {
+  local line ledger
+  make_home damaged-request
+  ledger="$HOME_DIR/data/captain-messages.jsonl"
+  req own req-alpha until:2999-01-01T00:00
+  backlog 'req-beta - Ship beta' 'Captain: "beta"'
+  say hello >/dev/null
+  sed -i.bak '1s/.*/{"event":"se/' "$ledger"
+  OUT=$(req open) || fail 'a lost request line crashed the list'
+  assert_contains "$OUT" 'req-alpha' 'a request whose own line is lost was hidden'
+  assert_contains "$OUT" 'req-beta' 'a lost line hid another request'
+  assert_contains "$(req stale)" 'req-alpha (left the backlog' 'a request whose own line is lost did not wake'
+  guard; assert_contains "$OUT" 'req-alpha' 'the refusal lost the damaged request'
+
+  make_home damaged-linked
+  say hello >/dev/null; deliver; req classify m1 request req-alpha; backlog
+  ledger="$HOME_DIR/data/captain-messages.jsonl"
+  sed -i.bak 's/^{"event": "seen".*/{"event":"se/' "$ledger"
+  assert_contains "$(req open)" 'req-alpha' 'a request known only from its classified message was hidden'
+
+  make_home damaged-cut
+  req stale >/dev/null; backlog
+  ledger="$HOME_DIR/data/captain-messages.jsonl"
+  sed -i.bak '1s/"title".*//' "$ledger"
+  assert_contains "$(req open)" 'req-alpha' 'a request whose cut line still names it was hidden'
+  req close req-alpha --reported 'alpha is live'
+  [ -z "$(req open)" ] || fail 'a damaged line reopened a request closed after it'
+
+  for line in '{"event":"message","at":1,"id":"m1"}' '{"event":"message","at":1,"id":"1","text":"x"}' \
+    '{"event":"message","at":"1","id":"m1","text":"x"}' '{"event":"seen","at":1,"id":"req-x","title":"x","body":7,"state":"Queued"}' \
+    '{"event":"own","at":1,"id":"req-alpha","owner":"until:29"}' '{"event":"own","at":1,"id":"req-alpha","owner":"x"}' \
+    '{"event":"mess","at":1}' '[]'; do
+    make_home damaged-shape
+    printf '%s\n' "$line" > "$HOME_DIR/data/captain-messages.jsonl"
+    OUT=$(req open 2>&1; req stale 2>&1; say hello 2>&1; req list 2>&1)
+    assert_not_contains "$OUT" 'Traceback' "a damaged line crashed a command: $line"
+    assert_contains "$OUT" 'OPEN CAPTAIN REQUESTS' "a damaged line hid the requests: $line"
+    assert_contains "$OUT" 'DAMAGED LEDGER: line 1' "a damaged line was not reported: $line"
+    rm -rf "${HOME_DIR:?}"
+  done
+  pass 'damaged ledger line: every other request and its own id stay listed'
+}
+
 test_request_closes_only_with_a_report() {
   make_home close
   say hello >/dev/null; deliver; req classify m1 request req-alpha
@@ -197,8 +241,13 @@ test_request_closes_only_with_a_report() {
   assert_contains "$(req stale)" 'left the backlog without a report' 'a removed item did not wake'
   req close req-alpha --reported ' ' 2>/dev/null && fail 'a request closed with an empty report'
   req close req-alpha 2>/dev/null && fail 'a request closed with no report'
+  say 'ship alpha' >/dev/null
   req close req-alpha --reported 'alpha is live' || fail 'a reported close was refused'
   [ -z "$(req open)" ] || fail 'a reported request stayed open'
+  req classify m2 request req-alpha req-never 2>/dev/null && fail 'an id that was never a request was linked'
+  req classify m2 request req-alpha || fail 'a request already closed with a report could not be linked'
+  printf 'ship it again' | FM_REQUEST_NOW=$(($(date +%s) + 60)) req capture >/dev/null
+  req classify m3 request req-alpha 2>/dev/null && fail 'a new ask was linked to a request closed before it'
   [ ! -e "$HOME_DIR/state/.captain-requests-open" ] || fail 'supervision still needed with nothing open'
   backlog 'req-alpha - Ship alpha (repo: x)' 'Captain 2026-12-09: "please ship alpha"'
   assert_contains "$(req open)" 'owner: NONE' 'a request asked again stayed closed or kept its old owner'
@@ -305,7 +354,7 @@ test_omp_extension_tracks_every_captain_input() {
   cp "$ROOT/.omp/extensions/fm-primary-omp.ts" "$HOME_DIR/.omp/extensions/"
   OUT=$(cd "$HOME_DIR" && FM_HOME="$HOME_DIR" node --experimental-strip-types --no-warnings --input-type=module 2>&1 <<'JS'
 import { execFileSync } from "node:child_process";
-import { renameSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 const home = process.env.FM_HOME;
 const handlers = new Map();
 const sent = [], notices = [];
@@ -369,6 +418,19 @@ check(sent.length === 1, "a classified turn was refused");
 await type("/model"); await type("!ls"); await type("plain"); await start("plain");
 await type("/new"); await emit("session_switch", {}); await start("seeded by omp");
 check(!request("list").includes("/model") && !request("list").includes("/new") && !request("list").includes("ls\n"), "an omp command was captured");
+const lastRecorded = () => readFileSync(`${home}/data/captain-messages.jsonl`, "utf8").trim().split("\n")
+  .map(line => JSON.parse(line)).findLast(event => event.event === "message").text;
+for (const handled of ["/model", "/model opus", "/model:opus", "/settings", "/compact", "/fm-reset 1234"]) {
+  await type(handled); await type("hello"); await start("hello");
+  await start("seeded by omp");
+  check(lastRecorded() === "hello", `${handled} was recorded`);
+  await type("/skill:stow again"); await start("expanded skill text");
+  check(lastRecorded() === "/skill:stow again", `${handled} was recorded with another command`);
+}
+for (const words of ["/settings are wrong, fix them", "/compact keep the plan", "/modelling question", "/afk", "/queue ship it"]) {
+  await type(words); await type("steer"); await start("steer"); await start("text omp made of it");
+  check(lastRecorded() === words, `${words} was lost`);
+}
 await type("/skill:stow now"); await type("steer"); await start("steer"); await start("expanded skill text");
 check(request("list").includes("/skill:stow now"), "a delivered slash command was lost");
 const asked = await emit("tool_result", { toolName: "ask", isError: false, toolCallId: "c", content: [{ type: "text", text: "Other: use blue" }] });
@@ -437,6 +499,7 @@ test_turnend_guard_never_waives_the_refusal
 test_injection_receipt_is_required
 test_unreadable_state_allows_loudly
 test_damaged_line_keeps_enforcing
+test_damaged_line_never_hides_a_request
 test_request_closes_only_with_a_report
 test_close_writes_the_note_through_tasks_axi
 test_stale_check_names_each_request_every_time

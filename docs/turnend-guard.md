@@ -27,6 +27,7 @@ An unusable ledger allows the stop with a `CAPTAIN REQUEST TRACKING IS OFF` warn
 omp skips `session_stop` while any async job runs, including a healthy watcher, so its extension also runs the check on every `agent_end` and starts a follow-up turn on refusal.
 A turn the captain interrupts or the provider fails is not continued; its messages stay unclassified and the next turn is refused.
 Messages are recorded on omp and Claude primaries only; Codex, OpenCode, Pi and Grok primaries record none, though an unclassified message left by another session still refuses their stop within each host's own continuation limits.
+Answers typed into omp's question dialogs are recorded; answers typed into Claude's question dialogs are not.
 Claude Code overrides a Stop hook after 8 consecutive refusals and shows hook context over 10,000 characters as a preview with a file path.
 `tests/fm-request.test.sh` covers the check, capture, receipts and the omp adapter.
 

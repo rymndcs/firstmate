@@ -38,7 +38,6 @@ After the captain interrupts a turn, omp folds a later job completion into conte
 
 The project extension `.omp/extensions/fm-primary-omp.ts` runs `bin/fm-turnend-guard.sh` on omp's `session_stop` event as a backstop, not the normal wake path.
 omp defers that event while any async job is still running, so a healthy armed watcher never triggers it.
-The extension checks captain requests on every `agent_end` instead, so an unclassified captain message starts a follow-up turn even while the watcher runs.
 [`turnend-guard.md`](../turnend-guard.md) owns the guard contract.
 After any forced continuation, arm the watcher with the async protocol above.
 

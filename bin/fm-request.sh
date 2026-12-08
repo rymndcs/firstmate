@@ -4,7 +4,7 @@
 # Firstmate commands (any shell; FM_HOME selects the home):
 #   open                        every open request: id, title, owner, age, full note
 #   list                        captain messages not yet classified
-#   classify <m-id> request <req-id>...   linked to open req- backlog items
+#   classify <m-id> request <req-id>...   linked to req- items, open or closed since the message
 #   classify <m-id> question              a question, answered
 #   classify <m-id> discussion            nothing to do or record
 #   classify <m-id> decision <path>       recorded in this file (relative to FM_HOME)
@@ -42,7 +42,8 @@
 # `event` and `at` (epoch seconds): message{id,text}, injected{ids},
 # classified{id,as,refs}, seen{id,title,body,state}, own{id,owner},
 # progress{id,note}, closed{id,reported}, refused{ids}. Writes are locked and
-# synced. A damaged line is reported and skipped; the rest stays enforced.
+# synced. A damaged line is reported and skipped; the rest stays enforced, and a
+# request that any other line still names stays listed by its id.
 # state/.captain-requests-open exists while any request is open, so supervision
 # stays needed with no worker running (bin/fm-supervision-lib.sh).
 set -u
