@@ -22,6 +22,11 @@
 # sweeps - is an opt-in FM_BOOTSTRAP_DETECT_ONLY=1 flag on fm-bootstrap.sh
 # itself (default unset/0 = unchanged behavior), not a fork.
 #
+# CAPTAIN REQUESTS: when any exist, every open captain request with its full
+# note, then every unclassified captain message (bin/fm-request.sh open, list),
+# print before everything below, STOP and INTERRUPTED lines included, and are
+# never cut. A locked run also arms that script's stale-request check.
+#
 # ORDERING (the printed order; the wake drain is printed third but runs after
 # every step that can hang, see WAKE DRAIN TIMING below), and why LOCK now runs
 # before BOOTSTRAP (the old AGENTS.md order was bootstrap-then-lock):
@@ -107,7 +112,7 @@
 # digest is built in memory and printed once, at most
 # FM_SESSION_START_BUDGET_BYTES bytes (default 46080, 45 KiB), filled in this
 # order:
-#   - never cut: everything LOCK, BOOTSTRAP and WAKE QUEUE print (drained wake
+#   - never cut: captain requests, everything LOCK, BOOTSTRAP and WAKE QUEUE print (drained wake
 #     records are gone once read), extension diagnostics, the supervision block,
 #     and public commitments awaiting delivery;
 #   - reserved: fleet state at its most shortened, so a printed rule file can
@@ -123,7 +128,8 @@
 #     .meta reduced to its window, kind, harness, model, mode and pr lines,
 #     (d) the backlog reduced to in-flight ids plus a captain-held count. Each
 #     step taken prints one FLEET_TRUNCATED line naming where the rest lives.
-# Every rule file not printed puts one line at the very top of stdout:
+# Every rule file not printed puts one line at the top of stdout, below only the
+# captain requests:
 #   STOP: rule file not printed - read <absolute path> in full with your
 #   file-read tool before any other action (<bytes> bytes)
 # The reader must read every file named on a STOP line first.
@@ -338,9 +344,18 @@ render_head() {
 # final print still prints the never-cut head it gathered.
 # shellcheck disable=SC2329 # Invoked by the EXIT trap.
 print_head_on_exit() {
+  printf '%s' "$REQUESTS_OUT"
   printf 'INTERRUPTED: session start stopped before its digest was complete; rerun it for the rest.\n'
   render_head
 }
+
+# shellcheck disable=SC2329 # Invoked through capture.
+render_requests() {
+  "$SCRIPT_DIR/fm-request.sh" open 2>&1
+  "$SCRIPT_DIR/fm-request.sh" list 2>&1
+}
+capture render_requests
+REQUESTS_OUT=$CAPTURED
 
 # --- 1. lock -----------------------------------------------------------
 LOCK_OUT=$("$SCRIPT_DIR/fm-lock.sh" 2>&1)
@@ -367,6 +382,7 @@ else
   BOOT_OUT=$(
     "$SCRIPT_DIR/fm-herdr-session-cleanup.sh" 2>&1 || true
     "$SCRIPT_DIR/fm-bootstrap.sh" 2>&1
+    "$SCRIPT_DIR/fm-request.sh" arm 2>&1 || echo 'CAPTAIN REQUEST TRACKING: the stale-request check could not be armed'
     FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-leftover-worktrees.sh" --remove 2>&1 || true
   )
 fi
@@ -1036,7 +1052,7 @@ read_task_records
 # assemble: DIGEST and its byte size in REPLY, from the current decisions.
 assemble() {
   local i next fleet
-  DIGEST=
+  DIGEST=$REQUESTS_OUT
   for i in $RULE_FILL_ORDER; do
     [ "${RULE_CANDIDATE[i]}" -eq 1 ] && [ "${RULE_PRINTED[i]}" -eq 0 ] && DIGEST+=${RULE_STOP[i]}
   done

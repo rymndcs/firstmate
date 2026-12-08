@@ -934,6 +934,19 @@ test_teardown_prompts_tasks_axi_done_when_compatible() {
   pass "teardown prompts tasks-axi backlog refresh when compatible"
 }
 
+test_teardown_prompts_reported_close_for_a_captain_request() {
+  local case_dir out
+  case_dir=$(make_case request-reminder fm/req-x1)
+  write_meta "$case_dir" no-mistakes ship
+  sed 's/task-x1/req-x1/' "$case_dir/state/task-x1.meta" > "$case_dir/state/req-x1.meta"
+  add_compatible_tasks_axi "$case_dir"
+  out=$(FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$case_dir/state" FM_DATA_OVERRIDE="$case_dir/data" \
+    FM_CONFIG_OVERRIDE="$case_dir/config" PATH="$case_dir/fakebin:$PATH" "$TEARDOWN" req-x1) || fail "request teardown failed"
+  assert_contains "$out" 'bin/fm-request.sh close req-x1 --reported' 'teardown did not ask for the report'
+  assert_not_contains "$out" 'tasks-axi done' 'teardown offered to close a request without a report'
+  pass "teardown prompts a reported close for a captain request"
+}
+
 test_teardown_manual_backend_prompts_hand_edit_even_when_tasks_axi_present() {
   local case_dir out
   case_dir=$(make_case tasks-axi-manual-optout)
@@ -5220,6 +5233,7 @@ test_shared_daemon_absent_is_a_clean_no_op
 test_shared_daemon_failure_never_fails_teardown
 test_local_only_fork_remote_allows
 test_teardown_prompts_tasks_axi_done_when_compatible
+test_teardown_prompts_reported_close_for_a_captain_request
 test_teardown_manual_backend_prompts_hand_edit_even_when_tasks_axi_present
 test_local_only_truly_unpushed_refuses
 test_local_only_merged_to_local_main_allows

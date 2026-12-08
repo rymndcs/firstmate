@@ -17,6 +17,18 @@ When work, a process-event source, or X-mode relay polling needs supervision and
 Both guards require the same live lock, process identity, home/path binding, and fresh-beacon predicate.
 The guard remains a backstop; [`watcher-continuity.md`](watcher-continuity.md) owns normal continuity.
 
+## Captain request check
+
+After the primary-scope check and before the hook payload, every loop guard, hold and supervision check, the guard runs `bin/fm-request.sh guard`, whose header owns the rule.
+It refuses the turn end while a captain message is unclassified or was answered without the open requests in context, on every attempt rather than once per turn.
+A captain hold does not waive it, because classifying a message starts no work.
+An unusable ledger allows the stop with a `CAPTAIN REQUEST TRACKING IS OFF` warning.
+omp skips `session_stop` while any async job runs, including a healthy watcher, so its extension also runs the check on every `agent_end` and starts a follow-up turn on refusal.
+A turn the captain interrupts or the provider fails is not continued; its messages stay unclassified and the next turn is refused.
+Messages are recorded on omp and Claude primaries only; Codex, OpenCode, Pi and Grok primaries record none, though an unclassified message left by another session still refuses their stop within each host's own continuation limits.
+Claude Code overrides a Stop hook after 8 consecutive refusals and shows hook context over 10,000 characters as a preview with a file path.
+`tests/fm-request.test.sh` covers the check, capture, receipts and the omp adapter.
+
 ## Shared predicate
 
 The guard first calls the shared primary scope.
@@ -29,6 +41,7 @@ It also requires `AGENTS.md`, `bin/`, and the effective state directory.
 For an in-scope primary, the guard counts in-flight work from `state/*.meta`.
 Registered `state/procevent/*.source` records also require supervision even though they have no task metadata.
 The default cross-harness mode exits silently with no supervision need.
+An open captain request also requires supervision, so its stale check keeps running with no worker.
 Every mode treats `state/x-watch.check.sh` as supervision need, so X-mode relay polling remains guarded without an in-flight task.
 Otherwise it calls `fm_watcher_healthy <state-dir> <watch-path> [grace-seconds] [home]` from `bin/fm-wake-lib.sh`, the same identity-matched lock and fresh-beacon check used by `bin/fm-watch-arm.sh`.
 `bin/fm-guard.sh` uses that same check rather than treating the status helper's fresh-beacon field as sufficient.

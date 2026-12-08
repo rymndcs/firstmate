@@ -167,7 +167,7 @@ Fleet supervision is an always-loaded operational contract; `docs/architecture.m
 
 Whenever work is under way, keep exactly one live supervision cycle using the emitted protocol for this primary harness.
 X mode may require that same live cycle with no fleet work.
-A registered process-to-event source requires that same live cycle with no fleet work.
+A registered process-to-event source or an open `req-` item requires that same live cycle with no fleet work.
 Do not substitute another harness's wait shape, use shell `&`, or create a second cycle when a healthy one already exists.
 For every actionable wake, follow the ordinary-wake continuation in the emitted protocol; use its repair action only when the live cycle is missing or failed.
 No turn ends blind while work is under way, including turns described as holding or waiting.
@@ -248,6 +248,8 @@ Mention cost as a courtesy when unusually much work is running, but never block 
 It tracks work items only, never agents; persistent secondmates never appear as backlog items.
 Work routed to a secondmate is recorded in that secondmate home's own backlog, not the main backlog.
 Update the backlog on every dispatch, completion, and decision for a work item.
+Everything the captain asks for is a `req-` item whose note holds the captain's words and the date.
+No turn ends until each captain message is classified with `bin/fm-request.sh`, whose `--help` owns classifying, owning, progressing and closing requests; a `req-` item closes only through its `close`, after the captain is told the outcome.
 Re-evaluate queued work after every teardown and heartbeat, dispatching items only when dependencies and time gates have cleared.
 Unresolved decisions discovered by investigations or visual reviews follow `decision-hold-lifecycle`, which owns their mandatory backlog lifecycle.
 `.tasks.toml`, `docs/configuration.md`, and current `tasks-axi --help` own the backlog schema, compatibility, retention, and routine command syntax; `task-lifecycle` owns note hygiene and captain-gated thread items.

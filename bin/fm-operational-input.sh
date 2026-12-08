@@ -170,6 +170,18 @@ fm_operational_input_classify() {  # <message> <result-var>
   return 1
 }
 
+# True for any machine-typed input, including a bare prefix or mark that
+# carries no recognized kind. Everything else a user types is the captain's.
+fm_operational_input_any() {  # <message>
+  # shellcheck disable=SC2034 # Written by name; only the match matters here.
+  local any_kind
+  fm_operational_input_classify "${1-}" any_kind && return 0
+  case "${1-}" in
+    "$FM_OPERATIONAL_PREFIX"*|"$FM_INJECT_MARK"*) return 0 ;;
+  esac
+  return 1
+}
+
 fm_message_from_firstmate() {  # <message>
   local kind
   fm_operational_input_kind "${1-}" kind && [ "$kind" = from-firstmate ]

@@ -28,7 +28,8 @@
 # primary checkout - the main home or a genuinely marked secondmate home - and
 # stay a silent, fast no-op inside child task worktrees.
 #
-# Loop-guard, codex/Grok (default) mode: never block twice in the same turn.
+# Loop-guard, codex/Grok (default) mode: the supervision predicate never blocks
+# twice in the same turn.
 # Codex uses stop_hook_active and Grok uses stopHookActive; typed camel-case
 # takes precedence when both spellings are present. A true value means the
 # current stop attempt already follows a block, so this guard always allows it.
@@ -89,6 +90,37 @@ done
 # shellcheck source=bin/fm-primary-scope-lib.sh
 . "$SCRIPT_DIR/fm-primary-scope-lib.sh"
 
+# --- scope precisely to a PRIMARY checkout ----------------------------------
+# A genuinely-marked secondmate home runs its OWN primary firstmate session, so
+# force-INCLUDE it as a guarded primary whether treehouse leased it as a linked
+# worktree (git-dir != git-common-dir) or it is a git-cloned plain checkout. This
+# mirrors the cd-guard's intent that a secondmate's own session is a guarded
+# primary. Only an UNMARKED checkout (or one with an invalid marker) falls
+# through to the linked-worktree exemption: firstmate hands out crewmate/scout
+# task worktrees as genuine linked `git worktree`s (bin/fm-spawn.sh aborts
+# otherwise), whose git-dir lives under the parent repo's .git/worktrees/<name>
+# and differs from the common (shared) git-dir, while a main, non-worktree
+# checkout has the two equal. Child worktrees never carry the gitignored marker,
+# so this exempts them while guarding every real secondmate home.
+fm_primary_scope_matches "$FM_ROOT" "$STATE" || exit 0
+
+# Captain requests come before the payload, every loop guard and every hold: no turn ends while a
+# captain message is unclassified (bin/fm-request.sh owns the rule). Only an
+# unusable ledger lets the stop through, and it says so where the captain looks.
+REQUEST_REASON=$("$SCRIPT_DIR/fm-request.sh" guard 2>&1)
+case $? in
+  0) ;;
+  2) printf '%s\n' "$REQUEST_REASON" >&2; exit 2 ;;
+  *)
+    case "$REQUEST_REASON" in
+      *'CAPTAIN REQUEST TRACKING IS OFF'*) ;;
+      *) REQUEST_REASON="CAPTAIN REQUEST TRACKING IS OFF: bin/fm-request.sh guard failed. $REQUEST_REASON" ;;
+    esac
+    printf '%s\n' "$REQUEST_REASON" >&2
+    [ "$CLAUDE_MODE" -eq 0 ] || jq -cn --arg text "$REQUEST_REASON" '{systemMessage: $text}'
+    ;;
+esac
+
 # Read the whole turn-end hook payload once; never block on unreadable/absent
 # stdin.
 PAYLOAD=$(cat 2>/dev/null || true)
@@ -111,20 +143,6 @@ STOP_HOOK_ACTIVE=$(printf '%s' "$PAYLOAD" | jq -r '
 if [ "$CLAUDE_MODE" -eq 0 ] && [ "$STOP_HOOK_ACTIVE" = "true" ]; then
   exit 0
 fi
-
-# --- scope precisely to a PRIMARY checkout ----------------------------------
-# A genuinely-marked secondmate home runs its OWN primary firstmate session, so
-# force-INCLUDE it as a guarded primary whether treehouse leased it as a linked
-# worktree (git-dir != git-common-dir) or it is a git-cloned plain checkout. This
-# mirrors the cd-guard's intent that a secondmate's own session is a guarded
-# primary. Only an UNMARKED checkout (or one with an invalid marker) falls
-# through to the linked-worktree exemption: firstmate hands out crewmate/scout
-# task worktrees as genuine linked `git worktree`s (bin/fm-spawn.sh aborts
-# otherwise), whose git-dir lives under the parent repo's .git/worktrees/<name>
-# and differs from the common (shared) git-dir, while a main, non-worktree
-# checkout has the two equal. Child worktrees never carry the gitignored marker,
-# so this exempts them while guarding every real secondmate home.
-fm_primary_scope_matches "$FM_ROOT" "$STATE" || exit 0
 
 # omp: an active captain hold means the captain stopped work, so never force
 # an automatic continuation turn (docs/turnend-guard.md).
@@ -191,6 +209,8 @@ block_stop() {
       printf '●  %s task(s) in flight, but no live watcher holds this home lock (last beat: %s).\n' "$FM_SUP_IN_FLIGHT" "$FM_SUP_BEACON_DESC"
     elif [ "$FM_SUP_SOURCES" -gt 0 ]; then
       printf '●  %s process-event source(s) registered, but no live watcher holds this home lock (last beat: %s).\n' "$FM_SUP_SOURCES" "$FM_SUP_BEACON_DESC"
+    elif [ "$FM_SUP_REQUESTS" = true ]; then
+      printf '●  Captain requests are open, but no live watcher holds this home lock (last beat: %s).\n' "$FM_SUP_BEACON_DESC"
     elif fm_afk_omp_selected "$STATE" || fm_afk_desktop_selected "$STATE"; then
       printf '●  Selected away-mode delivery needs supervision, but no live watcher holds this home lock (last beat: %s).\n' "$FM_SUP_BEACON_DESC"
     else
@@ -397,6 +417,8 @@ if [ "$terminal_status" -eq 0 ]; then
     NEED_DESC="$FM_SUP_IN_FLIGHT task(s) in flight"
   elif [ "$FM_SUP_SOURCES" -gt 0 ]; then
     NEED_DESC="$FM_SUP_SOURCES process-event source(s) registered"
+  elif [ "$FM_SUP_REQUESTS" = true ]; then
+    NEED_DESC="captain requests open"
   else
     NEED_DESC="X-mode relay polling active"
   fi

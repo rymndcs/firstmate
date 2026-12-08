@@ -1,0 +1,342 @@
+#!/usr/bin/env python3
+"""Ledger and request rules behind bin/fm-request.sh, whose header owns the contract."""
+import datetime
+import fcntl
+import inspect
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HOME, STATE, DATA, CONFIG = map(Path, sys.argv[1:5])
+BIN = Path(__file__).resolve().parent
+BACKLOG = DATA / 'backlog.md'
+OPEN_MARKER = STATE / '.captain-requests-open'
+NOW = int(os.environ.get('FM_REQUEST_NOW') or time.time())
+STALE_SECS = int(os.environ.get('FM_REQUEST_STALE_SECS') or 43200)
+# Leaves room for the rest of a check inside the watcher's 30s FM_CHECK_TIMEOUT.
+PROBE_SECS = 20
+ITEM = re.compile(r'[-*]\s+(?:\[[ xX]\]\s+)?(req-\S+)\s*(?:-\s+)?(.*)')
+OPEN_STATES = {'In flight', 'Queued'}
+
+
+class Refused(Exception):
+    """The command is invalid for the current records."""
+
+
+class Ledger:
+    """Locked view of the append-only event file and everything derived from it."""
+
+    def __init__(self, path, writable):
+        raw = b''
+        if writable:
+            path.parent.mkdir(parents=True, exist_ok=True)
+        if writable or path.exists():
+            self.file = open(path, 'a+b' if writable else 'rb')
+            fcntl.flock(self.file, fcntl.LOCK_EX)
+            self.file.seek(0)
+            raw = self.file.read()
+        self.torn = bool(raw) and not raw.endswith(b'\n')
+        self.messages, self.receipts, self.classified = {}, set(), set()
+        self.requests, self.damaged = {}, []
+        for number, line in enumerate(raw.split(b'\n'), 1):
+            if not line.strip():
+                continue
+            try:
+                self.apply(json.loads(line))
+            except (ValueError, KeyError, TypeError):
+                self.damaged.append(number)
+
+    def apply(self, event):
+        kind, at = event['event'], event['at']
+        if kind == 'message':
+            self.messages[event['id']] = event
+        elif kind == 'injected':
+            self.receipts.update(event['ids'])
+        elif kind == 'classified':
+            self.classified.add(event['id'])
+        elif kind in ('seen', 'own', 'progress', 'closed'):
+            request = self.requests.setdefault(event['id'], {'since': at, 'owner': None, 'closed': False})
+            if kind == 'seen':
+                if request['closed']:
+                    request.update(since=at, owner=None, closed=False)
+                request.update(title=event['title'], body=event['body'], state=event['state'], moved=at)
+            elif kind == 'own':
+                request.update(owner=event['owner'], moved=at)
+            elif kind == 'progress':
+                request.update(moved=at)
+            else:
+                request['closed'] = True
+
+    def append(self, kind, **fields):
+        event = {'event': kind, 'at': NOW, **fields}
+        line = json.dumps(event, ensure_ascii=False).encode('utf-8', 'replace') + b'\n'
+        self.file.write(b'\n' + line if self.torn else line)
+        self.file.flush()
+        os.fsync(self.file.fileno())
+        self.torn = False
+        self.apply(event)
+
+    def release(self):
+        """Let captures proceed while this process does slow work; nothing may be appended after."""
+        fcntl.flock(self.file, fcntl.LOCK_UN)
+
+    def next_message_id(self):
+        # Damaged lines may have held ids, so count them as used.
+        return f'm{max([int(i[1:]) for i in self.messages], default=0) + len(self.damaged) + 1}'
+
+    def unclassified(self):
+        return [m for i, m in self.messages.items() if i not in self.classified]
+
+    def unreceipted(self):
+        return [i for i in self.messages if i not in self.receipts]
+
+
+def backlog_requests():
+    """The req- items in the backlog file: id -> title, body, state."""
+    items, state, current = {}, None, None
+    if not BACKLOG.exists():
+        return items
+    for line in BACKLOG.read_text(encoding='utf-8', errors='replace').splitlines():
+        if line.startswith('## '):
+            state, current = line[3:].strip(), None
+        elif line[:1] in ('-', '*'):
+            match = ITEM.match(line)
+            current = {'title': match[2], 'body': [], 'state': state} if match else None
+            if match:
+                items[match[1]] = current
+        elif current is not None and line.strip():
+            current['body'].append(line.strip())
+    return {i: {**item, 'body': '\n'.join(item['body'])} for i, item in items.items()}
+
+
+def open_requests(ledger, record):
+    """Requests still owed. With record, changes are written to the ledger first."""
+    listed = {i: item for i, item in backlog_requests().items() if item['state'] in OPEN_STATES}
+    for request_id, item in listed.items():
+        known = ledger.requests.get(request_id)
+        if known and not known['closed'] and all(known.get(k) == item[k] for k in item):
+            continue
+        event = {'id': request_id, **item}
+        if record:
+            ledger.append('seen', **event)
+        else:
+            ledger.apply({'event': 'seen', 'at': NOW, **event})
+    owed = {i: {**r, 'listed': i in listed} for i, r in ledger.requests.items() if not r['closed']}
+    if record:
+        if owed:
+            OPEN_MARKER.touch()
+        else:
+            OPEN_MARKER.unlink(missing_ok=True)
+    return owed
+
+
+def owner_of(request_id, request):
+    if request['owner']:
+        return request['owner']
+    return f'task:{request_id}' if (STATE / f'{request_id}.meta').exists() else None
+
+
+def live_workers(task_ids):
+    """Worker ids whose recorded endpoint answers; an unanswered probe is not live."""
+    script = r'''
+. "$1/fm-backend.sh"; state=$2; shift 2
+for id; do
+  meta="$state/$id.meta"
+  [ -f "$meta" ] || continue
+  window=$(fm_meta_get "$meta" window)
+  target=$(fm_backend_target_of_meta "$meta")
+  [ -n "$window" ] && fm_backend_target_exists "$(fm_backend_of_meta "$meta")" "${target:-$window}" "fm-$id" </dev/null && echo "$id"
+done'''
+    if not task_ids:
+        return set()
+    command = ['bash', '-c', script, '_', str(BIN), str(STATE), *sorted(task_ids)]
+    try:
+        out = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=PROBE_SECS).stdout
+    except subprocess.TimeoutExpired as error:
+        out = error.stdout or b''
+    return set(out.decode().split())
+
+
+def scheduled_at(value):
+    return datetime.datetime.strptime(value, '%Y-%m-%dT%H:%M').timestamp()
+
+
+def stale(ledger):
+    owed = open_requests(ledger, record=True)
+    owners = {i: (owner_of(i, r) or ':').split(':', 1) for i, r in owed.items()}
+    ledger.release()
+    workers = live_workers({name for kind, name in owners.values() if kind == 'task'})
+    reasons = []
+    for request_id, request in owed.items():
+        kind, name = owners[request_id]
+        live = {'task': lambda: name in workers,
+                'check': lambda: (STATE / f'{name}.check.sh').exists(),
+                'until': lambda: scheduled_at(name) > NOW}.get(kind, lambda: False)()
+        moved = request['moved']
+        status = STATE / f'{name}.status'
+        if kind == 'task' and status.exists():
+            moved = max(moved, status.stat().st_mtime)
+        why = [] if live else ['no live owner']
+        if NOW - moved >= STALE_SECS:
+            why.append(f'no progress for {int(NOW - moved) // 3600}h')
+        if not request['listed']:
+            why.append('left the backlog without a report')
+        if why:
+            reasons.append(f'{request_id} ({", ".join(why)})')
+    if reasons:
+        print('captain requests need action now: ' + '; '.join(reasons)
+              + ' - act, then record it with bin/fm-request.sh own, progress or close')
+
+
+def indent(text):
+    return '\n'.join('  ' + line for line in text.splitlines())
+
+
+def requests_text(owed):
+    if not owed:
+        return ''
+    lines = [f'OPEN CAPTAIN REQUESTS ({len(owed)}) - each stays open until he is told the outcome']
+    for request_id, request in owed.items():
+        flag = '' if request['listed'] else ' | LEFT THE BACKLOG WITHOUT A REPORT'
+        lines.append(f'- {request_id} - {request["title"]}\n  owner: {owner_of(request_id, request) or "NONE"}'
+                     f' | age: {int(NOW - request["since"]) // 3600}h{flag}')
+        if request['body']:
+            lines.append(indent(request['body']))
+    return '\n'.join(lines)
+
+
+def messages_text(ledger):
+    lines = [f'DAMAGED LEDGER: line {n} of {DATA}/captain-messages.jsonl is unreadable; a captain message may be lost'
+             for n in ledger.damaged]
+    pending = ledger.unclassified()
+    if pending:
+        lines.append(f'UNCLASSIFIED CAPTAIN MESSAGES ({len(pending)}) - the turn cannot end until each is classified')
+        for message in pending:
+            when = datetime.datetime.fromtimestamp(message['at']).strftime('%Y-%m-%d %H:%M')
+            lines.append(f'- {message["id"]} ({when}):\n{indent(message["text"])}')
+        lines.append('Run bin/fm-request.sh classify <m-id> request <req-id>... | question | discussion | decision <path>.'
+                     '\nA request needs its req- backlog item first, with his words and the date in the note.')
+    return '\n'.join(lines)
+
+
+def guard(ledger):
+    owed = open_requests(ledger, record=True)
+    pending, missed = [m['id'] for m in ledger.unclassified()], ledger.unreceipted()
+    if not pending and not missed:
+        return 0
+    # Also proves the ledger is writable: a ledger that cannot record a
+    # classification must not trap the session in refusals.
+    ledger.append('refused', ids=sorted(set(pending + missed)))
+    parts = ['TURN CANNOT END YET - captain request tracking (bin/fm-request.sh --help)']
+    if missed:
+        ledger.append('injected', ids=missed)
+        parts += ['The open requests were not shown to you before you answered. Read them now and correct your answer if they change it.',
+                  requests_text(owed)]
+    parts.append(messages_text(ledger))
+    print('\n'.join(p for p in parts if p), file=sys.stderr)
+    return 2
+
+
+def classify(ledger, message_id, kind, *refs):
+    if message_id not in ledger.messages:
+        raise Refused(f'no captain message {message_id}; see fm-request.sh list')
+    if kind == 'request':
+        owed = open_requests(ledger, record=True)
+        missing = [r for r in refs if r not in owed]
+        if missing or not refs:
+            raise Refused(f'a request needs an open req- backlog item; not open: {" ".join(missing) or "(none given)"}')
+    elif kind == 'decision':
+        if len(refs) != 1 or not (HOME / refs[0]).is_file():
+            raise Refused('a decision needs the path of the file that records it')
+    elif kind not in ('question', 'discussion') or refs:
+        raise Refused('classify as: request <req-id>... | question | discussion | decision <path>')
+    ledger.append('classified', **{'id': message_id, 'as': kind, 'refs': list(refs)})
+
+
+def require_open(ledger, request_id):
+    if request_id not in open_requests(ledger, record=True):
+        raise Refused(f'{request_id} is not an open request')
+
+
+def own(ledger, request_id, owner):
+    require_open(ledger, request_id)
+    kind, _, name = owner.partition(':')
+    if kind == 'until':
+        try:
+            scheduled_at(name)
+        except ValueError:
+            raise Refused('until: needs a local time as YYYY-MM-DDTHH:MM') from None
+    elif kind not in ('task', 'check') or not (STATE / f'{name}.{"meta" if kind == "task" else "check.sh"}').is_file():
+        raise Refused('an owner is task:<live worker>, check:<registered check> or until:<time>')
+    ledger.append('own', id=request_id, owner=owner)
+
+
+def progress(ledger, request_id, note):
+    require_open(ledger, request_id)
+    if not note.strip():
+        raise Refused('say what moved')
+    ledger.append('progress', id=request_id, note=note)
+
+
+def close(ledger, request_id, flag, reported):
+    require_open(ledger, request_id)
+    if flag != '--reported' or not reported.strip():
+        raise Refused('close needs --reported "<what the captain was told>"')
+    if backlog_requests().get(request_id, {}).get('state') in OPEN_STATES:
+        available = subprocess.run(['bash', '-c', '. "$1/fm-tasks-axi-lib.sh"; fm_tasks_axi_backend_available "$2"',
+                                    '_', str(BIN), str(CONFIG)]).returncode == 0
+        when = datetime.datetime.fromtimestamp(NOW).strftime('%Y-%m-%d %H:%M')
+        note = f'Reported to the captain {when}: {reported}'
+        if not available:
+            raise Refused(f'move {request_id} to Done in {BACKLOG} with this note, then run close again: {note}')
+        done = subprocess.run(['tasks-axi', 'done', request_id, '--file', str(BACKLOG), '--note', note],
+                              cwd=HOME, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        if done.returncode:
+            raise Refused(f'tasks-axi could not close {request_id}: {done.stderr.strip()}')
+    ledger.append('closed', id=request_id, reported=reported)
+    open_requests(ledger, record=True)
+
+
+def main(command, *args):
+    ledger = Ledger(DATA / 'captain-messages.jsonl', writable=command not in ('open', 'list'))
+    if command == 'capture':
+        message_id = ledger.next_message_id()
+        ledger.append('message', id=message_id, text=sys.stdin.buffer.read().decode('utf-8', 'replace'))
+        print(message_id)
+    elif command == 'inject':
+        missed = ledger.unreceipted()
+        if missed:
+            parts = [requests_text(open_requests(ledger, record=True)), messages_text(ledger)]
+            print('\n'.join([' '.join(missed), *filter(None, parts)]))
+    elif command == 'receipt':
+        ledger.append('injected', ids=list(args))
+    elif command in ('open', 'list'):
+        text = requests_text(open_requests(ledger, record=False)) if command == 'open' else messages_text(ledger)
+        if text:
+            print(text)
+    elif command == 'guard':
+        return guard(ledger)
+    else:
+        action = {'stale': stale, 'classify': classify, 'own': own, 'progress': progress, 'close': close}[command]
+        try:
+            inspect.signature(action).bind(ledger, *args)
+        except TypeError:
+            raise Refused(f'wrong arguments for {command}; see fm-request.sh --help') from None
+        action(ledger, *args)
+    return 0
+
+
+if __name__ == '__main__':
+    COMMAND = sys.argv[5]
+    try:
+        sys.exit(main(*sys.argv[5:]))
+    except Refused as error:
+        sys.exit(f'fm-request: {error}')
+    except OSError as error:
+        print(f'CAPTAIN REQUEST TRACKING IS OFF: {error}. Tell the captain and repair it now.',
+              file=sys.stdout if COMMAND in ('stale', 'open') else sys.stderr)
+        sys.exit(3)

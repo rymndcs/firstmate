@@ -741,6 +741,9 @@ backlog_refresh_reminder() {
         fi
         ;;
     esac
+    case "$ID" in
+      req-*) done_cmd="bin/fm-request.sh close $ID --reported \"<what the captain was told>\" once the captain is told" ;;
+    esac
     printf '%s\n' "Backlog: $ID just finished. Run $done_cmd, then run tasks-axi ready for dependency-cleared candidates, check date gates, and dispatch only work whose blockers are gone and date is due."
   else
     printf '%s\n' "Backlog: $ID just finished. Update data/backlog.md - move $ID to Done, keep Done to the 10 most recent, then re-scan Queued and dispatch only work whose blockers are gone and date is due."
