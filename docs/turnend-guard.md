@@ -21,6 +21,7 @@ The guard remains a backstop; [`watcher-continuity.md`](watcher-continuity.md) o
 
 After the primary-scope check and before the hook payload, every loop guard, hold and supervision check, the guard runs `bin/fm-request.sh guard`, whose header owns the rule.
 It refuses the turn end while a captain message is unclassified or was answered without the open requests in context, on every attempt rather than once per turn.
+A request refusal never uses up the turn's supervision refusal.
 A captain hold does not waive it, because classifying a message starts no work.
 An unusable ledger allows the stop with a `CAPTAIN REQUEST TRACKING IS OFF` warning.
 omp skips `session_stop` while any async job runs, including a healthy watcher, so its extension also runs the check on every `agent_end` and starts a follow-up turn on refusal.

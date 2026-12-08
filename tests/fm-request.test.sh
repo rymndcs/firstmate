@@ -105,6 +105,7 @@ test_guard_refuses_until_each_message_is_classified() {
 
 test_turnend_guard_never_waives_the_refusal() {
   make_home turnend
+  backlog
   say 'ship beta' >/dev/null; deliver
   : > "$HOME_DIR/state/.captain-hold"
   stop false --omp; expect_code 2 "$STATUS" 'a captain hold must not waive classification'
@@ -115,6 +116,17 @@ test_turnend_guard_never_waives_the_refusal() {
   expect_code 2 "$STATUS" 'an unreadable hook payload must not waive classification'
   req classify m1 discussion
   stop true --omp; expect_code 0 "$STATUS" 'classification must release the stop'
+  rm -f "${HOME_DIR:?}/state/.captain-hold"
+  say 'ship gamma' >/dev/null; deliver
+  stop false --omp; expect_code 2 "$STATUS" 'a new message must refuse the stop'
+  req classify m2 discussion; : > "$HOME_DIR/state/task.meta"
+  stop true --omp; expect_code 2 "$STATUS" 'a request refusal used up the supervision refusal'
+  assert_contains "$OUT" 'TURN WOULD END BLIND' 'the second refusal was not about supervision'
+  stop true --omp; expect_code 0 "$STATUS" 'supervision must still refuse only once per turn'
+  say 'ship delta' >/dev/null; deliver
+  stop false --omp; req classify m3 discussion
+  stop false --omp; stop true --omp
+  expect_code 0 "$STATUS" 'an interrupted request refusal leaked into a later turn'
   pass 'turn-end guard: no loop guard or hold waives an unclassified message'
 }
 
@@ -409,6 +421,7 @@ test_session_start_leads_with_requests() {
   assert_contains "${OUT%%SESSION START*}" 'the last words' 'the full note was cut by a scan or byte limit'
   assert_contains "${OUT%%SESSION START*}" 'not yet classified' 'an unclassified message was not carried into the new session'
   assert_present "$HOME_DIR/state/captain-requests.check-trust" 'session start did not arm the stale check'
+  # shellcheck disable=SC2016 # The fixture script expands these itself.
   printf '#!/usr/bin/env bash\nkill -TERM "$(/bin/ps -o ppid= -p "$PPID" | tr -d " ")"\n' > "$HOME_DIR/bin/fm-bootstrap.sh"
   OUT=$(cd "$HOME_DIR" && PATH="$HOME_DIR/fakebin:/usr/bin:/bin:/usr/sbin:/sbin" FM_HOME="$HOME_DIR" \
     "$HOME_DIR/bin/fm-session-start.sh" 2>/dev/null)

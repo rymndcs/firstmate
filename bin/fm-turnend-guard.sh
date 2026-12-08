@@ -110,7 +110,11 @@ fm_primary_scope_matches "$FM_ROOT" "$STATE" || exit 0
 REQUEST_REASON=$("$SCRIPT_DIR/fm-request.sh" guard 2>&1)
 case $? in
   0) ;;
-  2) printf '%s\n' "$REQUEST_REASON" >&2; exit 2 ;;
+  2)
+    : > "$STATE/.turnend-request-refused"
+    printf '%s\n' "$REQUEST_REASON" >&2
+    exit 2
+    ;;
   *)
     case "$REQUEST_REASON" in
       *'CAPTAIN REQUEST TRACKING IS OFF'*) ;;
@@ -140,7 +144,14 @@ STOP_HOOK_ACTIVE=$(printf '%s' "$PAYLOAD" | jq -r '
   else false
   end
 ' 2>/dev/null) || exit 0
-if [ "$CLAUDE_MODE" -eq 0 ] && [ "$STOP_HOOK_ACTIVE" = "true" ]; then
+# A host also reports a request refusal as an active stop hook, and that one must
+# not use up this turn's supervision refusal.
+AFTER_REQUEST_REFUSAL=0
+if [ -e "$STATE/.turnend-request-refused" ]; then
+  AFTER_REQUEST_REFUSAL=1
+  rm -f "${STATE:?}/.turnend-request-refused"
+fi
+if [ "$CLAUDE_MODE" -eq 0 ] && [ "$STOP_HOOK_ACTIVE" = "true" ] && [ "$AFTER_REQUEST_REFUSAL" -eq 0 ]; then
   exit 0
 fi
 
