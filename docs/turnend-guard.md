@@ -13,7 +13,7 @@ Do not infer this guard's scope, loop safety, or compatibility tradeoffs for tho
 
 `bin/fm-guard.sh` is a pull-based warning that runs only when another supervision command invokes it.
 The turn-end guard closes the remaining gap at the primary's own turn boundary.
-When work, a process-event source, or X-mode relay polling needs supervision and no identity-matched watcher has a fresh beacon, the harness integration must either block the turn end or force one bounded follow-up that uses the recovery instruction from the emitted session-start protocol.
+When the shared supervision predicate below requires a watcher and no identity-matched watcher has a fresh beacon, the harness integration must either block the turn end or force one bounded supervision follow-up that uses the recovery instruction from the emitted session-start protocol.
 Both guards require the same live lock, process identity, home/path binding, and fresh-beacon predicate.
 The guard remains a backstop; [`watcher-continuity.md`](watcher-continuity.md) owns normal continuity.
 
@@ -27,14 +27,16 @@ An unusable ledger allows the stop with a `CAPTAIN REQUEST TRACKING IS OFF` warn
 omp skips `session_stop` while any async job runs, including a healthy watcher, so its extension also runs the check on every `agent_end` and starts a follow-up turn on refusal.
 The check never continues a turn the captain interrupts or the provider fails; its messages stay unclassified and the next working turn is refused.
 After a failed turn the omp extension passes `--turn-failed`, which skips only this check, so the supervision check still refuses once.
-Messages are recorded on omp and Claude primaries only; Codex, OpenCode, Pi and Grok primaries record none, though an unclassified message left by another session still refuses their stop within each host's own continuation limits.
+Capture and request enforcement run only in the main primary checkout, excluding secondmate homes and child task worktrees; the broader supervision scope below is unchanged.
+Messages are recorded on omp and Claude primaries only; Codex, OpenCode, Pi and Grok primaries record none, though a pending message or missing receipt left by another session still refuses their stop within each host's own continuation limits.
 Answers typed into omp's question dialogs are recorded; answers typed into Claude's question dialogs are not.
+omp records each model-bound slash message separately when typed; the adapter's `ompOnlyCommand` list excludes commands omp handles itself, and shell-command input beginning `!` is excluded too.
 Claude Code overrides a Stop hook after 8 consecutive refusals and shows hook context over 10,000 characters as a preview with a file path.
 `tests/fm-request.test.sh` covers the check, capture, receipts and the omp adapter.
 
 ## Shared predicate
 
-The guard first calls the shared primary scope.
+The guard first calls the shared primary scope, then the main-primary request check above, then the supervision predicate.
 A secondmate home runs its own primary Firstmate session, so a genuine `.fm-secondmate-home` marker includes it whether the home is a linked worktree or plain clone.
 The marker must be a regular non-symlink file whose whitespace-stripped first line is a non-empty identifier containing only letters, digits, dots, underscores, and dashes.
 An unmarked checkout or invalid marker falls through to the git-dir check.
@@ -53,7 +55,7 @@ A fresh leftover beacon blocks when the lock is missing, dead, or identity-misma
 
 `FM_STATE_OVERRIDE` wins over `FM_HOME/state`, and `FM_HOME` wins over repository-root `state/`.
 `FM_GUARD_GRACE` controls beacon freshness and defaults to 300 seconds.
-If `jq` is missing or hook stdin is empty, the guard exits 0 because it cannot safely read loop-guard fields.
+If `jq` is missing or hook stdin is empty, the supervision check allows the stop because it cannot safely read loop-guard fields; the request check has already run.
 
 ## Harness integrations
 
@@ -64,7 +66,7 @@ If `jq` is missing or hook stdin is empty, the guard exits 0 because it cannot s
 - Grok registers a `Stop` hook in `.grok/hooks/fm-primary-turnend-guard.json` and delegates capability selection to `bin/fm-turnend-guard-grok.sh`.
   The tracked Claude Stop entries are inert when `GROK_AGENT` is present, so Grok's Claude-compatible settings loading cannot create a second continuation path.
 - omp listens for `session_stop` in `.omp/extensions/fm-primary-omp.ts`, which fires only for the main session, runs the guard with `--omp` and `stop_hook_active`, and returns `{decision: "block", reason}` when the guard returns 2.
-  omp runs no `.claude/settings.json` command hooks, so the Claude Stop entries are inert under omp, and omp re-fires with `stop_hook_active=true` after a block so the one-block loop guard applies.
+  omp runs no `.claude/settings.json` command hooks, so the Claude Stop entries are inert under omp, and omp re-fires with `stop_hook_active=true` after a block so the one-block supervision loop guard applies.
 
 Grok and Kimi crew turn-end wakes are authorized per task rather than per checkout: one shared Firstmate-owned hook script reads a per-task authorization file from that harness's `fm-turn-end.d` directory, so no worktree hook file and no trust grant is needed.
 `bin/fm-spawn.sh` writes that authorization file and records its name as the task's token under `state/<id>.grok-turnend-token` or `state/<id>.kimi-turnend-token`, and `bin/fm-teardown.sh` reads the token to delete the authorization file and then removes the token itself.
@@ -72,9 +74,9 @@ Those two scripts own the exact authorization and cleanup mechanics.
 
 Claude and Codex can block a Stop directly with exit status 2 and stderr.
 Both payloads carry `stop_hook_active`.
-In the default Codex mode, a true value lets the second stop finish after one forced continuation.
+In the default Codex mode, a true value lets the second supervision stop finish after one forced continuation; a request refusal does not consume that continuation.
 
-An active [captain hold](supervision-protocols/claude.md#captain-hold) intentionally allows Claude Stop without watcher recovery, and allows an omp Stop (`--omp`) silently so a stopped fleet never forces automatic turns.
+An active [captain hold](supervision-protocols/claude.md#captain-hold) intentionally bypasses watcher recovery for Claude and omp (`--omp`), after the request check above.
 Claude runs the guard with `--claude`, which ignores `stop_hook_active` and cooperates with the Stop-owned auto-arm.
 Claude Code sets `stop_hook_active=true` on every stop after any stop-hook continuation, including `asyncRewake` rewakes, which re-opened the 2026-07-21 blind window under the default one-shot behavior.
 The Claude mode waits up to `FM_CLAUDE_AUTOARM_SYNC_WAIT_MS` (default 800 milliseconds) and allows the stop when the watcher is healthy, `state/.claude-autoarm.lock` has a live `autoarm` role owner whose eventual failure must exit 2, or `state/.claude-autoarm-epoch` contains a fresh actionable rewake owned by this event epoch.

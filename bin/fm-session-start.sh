@@ -109,9 +109,9 @@
 # OUTPUT BUDGET: primaries show only part of a long command output (omp keeps
 # the first and last ~20 KB of anything over 50 KiB; others persist or
 # truncate), and a hidden middle once held the captain's rule files. So the
-# digest is built in memory and printed once, at most
-# FM_SESSION_START_BUDGET_BYTES bytes (default 46080, 45 KiB), filled in this
-# order:
+# digest is built in memory and printed once, fitted to
+# FM_SESSION_START_BUDGET_BYTES bytes (default 46080, 45 KiB) unless never-cut
+# sections alone exceed it, filled in this order:
 #   - never cut: captain requests, everything LOCK, BOOTSTRAP and WAKE QUEUE print (drained wake
 #     records are gone once read), extension diagnostics, the supervision block,
 #     and public commitments awaiting delivery;

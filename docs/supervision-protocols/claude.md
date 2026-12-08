@@ -18,7 +18,7 @@ When this session owns supervision and no captain hold is active, follow the sel
    [`watcher-continuity.md`](../watcher-continuity.md) owns the exact session-lock recovery boundary.
 8. The turn-end guard (`bin/fm-turnend-guard.sh --claude`) remains the final backstop.
    It uses the same live-watcher and fresh-beacon predicate as the pull guard.
-   It allows the stop when a watcher is healthy or the role-verified auto-arm owns recovery, while fresh failure epochs advance the bounded one-time attended fail-open progression described in [`turnend-guard.md`](../turnend-guard.md).
+   [`turnend-guard.md`](../turnend-guard.md) owns its request check, watcher-recovery allowance, and bounded one-time attended fail-open progression.
 9. In Desktop away mode, load `/afk`; the same Stop owner runs the shared away coordinator and delivers marked internal reminders, including quiet renewal.
    Follow `/afk`'s fixed-mark output policy until a genuine return and preserve the pending batch until consumption.
 10. Waiting on the hook-owned cycle is silent: do not send idle progress while the watcher is parked.
@@ -29,8 +29,8 @@ See [`watcher-continuity.md`](../watcher-continuity.md) for the arm-layer succes
 
 ## Captain hold
 
-`state/.captain-hold` intentionally stops automatic Claude turns so the captain's context reminder stays visible until the captain decides.
-The Stop auto-arm neither arms nor rewakes while held, including when the hold appears during a cycle, and the Claude turn-end guard allows Stop without a live watcher.
+`state/.captain-hold` intentionally stops automatic Claude supervision turns so the captain's context reminder stays visible until the captain decides.
+The Stop auto-arm neither arms nor rewakes while held, including when the hold appears during a cycle; the separate [request check](../turnend-guard.md#captain-request-check) still applies.
 The primary-only `UserPromptSubmit` hook adds context on every real captain reply while held: end the reply by asking the captain to `/stow` then `/clear`, or explicitly dismiss the hold.
 Operational injections receive no such context, and a reply alone never clears the marker.
 Only an explicit dismissal authorizes `bin/fm-captain-hold.sh clear`; `bin/fm-session-start.sh` also clears it after acquiring the session lock when a new session begins.

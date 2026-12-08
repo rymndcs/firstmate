@@ -32,10 +32,11 @@
 # twice in the same turn.
 # Codex uses stop_hook_active and Grok uses stopHookActive; typed camel-case
 # takes precedence when both spellings are present. A true value means the
-# current stop attempt already follows a block, so this guard always allows it.
+# current stop attempt already follows a block, so the supervision check allows
+# it unless the preceding block was only a request refusal (bin/fm-request.sh).
 # Passive harness adapters provide their own one-follow-up guard before calling
 # this script.
-# That bounds those harnesses to at most one forced continuation per turn -
+# That bounds those harnesses to at most one supervision continuation per turn -
 # never a wedged, un-endable session - while still nagging again on a later turn
 # if the problem persists.
 #
@@ -164,8 +165,8 @@ if [ "$CLAUDE_MODE" -eq 0 ] && [ "$STOP_HOOK_ACTIVE" = "true" ] && [ "$AFTER_REQ
   exit 0
 fi
 
-# omp: an active captain hold means the captain stopped work, so never force
-# an automatic continuation turn (docs/turnend-guard.md).
+# omp: an active captain hold suppresses supervision continuation; the request
+# check above still applies (docs/turnend-guard.md).
 [ "$OMP_MODE" -eq 0 ] || [ ! -e "$STATE/.captain-hold" ] || exit 0
 
 # --- the actual predicate ----------------------------------------------------

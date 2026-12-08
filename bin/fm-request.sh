@@ -8,18 +8,20 @@
 #   classify <m-id> question              a question, answered
 #   classify <m-id> discussion            nothing to do or record
 #   classify <m-id> decision <path>       recorded in this file (relative to FM_HOME)
-#   own <req-id> task:<id>                owned by a live worker (state/<id>.meta)
-#   own <req-id> check:<id>               owned by a watcher check (state/<id>.check.sh)
+#   own <req-id> task:<id>                owned by a verified live worker
+#   own <req-id> check:<id>               owned by an authenticated watcher check
 #   own <req-id> until:<YYYY-MM-DDTHH:MM> owned by a step scheduled for that local time
 #   progress <req-id> <what moved>        record progress
 #   close <req-id> --reported <what>      close it, saying what the captain was told
 # A message holding both a request and anything else is a request.
 #
-# Hook commands (inert outside the main primary checkout, in secondmate homes,
-# and in a session that another live session's fleet lock excludes):
+# Hook commands (inert outside the main primary checkout and in secondmate
+# homes). Capture, inject, delivered, receipt, prompt and guard are also inert
+# in a session that another live session's fleet lock excludes:
 #   capture    message on stdin; records it and prints its m-id. Operational
 #              input (bin/fm-operational-input.sh), task notices and blank text
-#              are not captain messages and print nothing.
+#              are not captain messages and print nothing. Capture and prompt
+#              create state/ only after verifying the main primary checkout.
 #   inject <delivery-id>  prompt on stdin; id on line 1, then current context
 #   delivered <delivery-id>  prompt on stdin; that captain turn reached the model
 #   receipt <delivery-id>...  its injected context reached the model
@@ -37,13 +39,21 @@
 # and Queued any way other than `close` is still open here, with its last note.
 # Progress is a `progress` note, a changed item, or a new line in the owning
 # worker's status log. An item named after a worker is owned by it by default.
+# Explicit and implicit task owners need state/<id>.meta and an `alive` verdict
+# from fm_backend_agent_state; ambiguous, unreadable and unverified are not live.
+# Check owners need the same current authentication the watcher requires:
+# a canonical PR poll registration, a custom-check registration, or the valid
+# X-mode poll shim and its trusted executable. File presence alone is not enough.
+# A future until: time is an owner, but never waives the no-progress deadline.
 #
 # Ledger: data/captain-messages.jsonl, append-only, one JSON event per line with
 # `event` and `at` (epoch seconds): message{id,text}, delivered{id,text}, injected{ids},
 # classified{id,as,refs}, seen{id,title,body,state}, own{id,owner},
 # progress{id,note}, closed{id,reported}, refused{ids}. Writes are locked and
 # synced. Delivery ids are unique per preparation, independent of capture ids;
-# a discarded preparation records no delivery or receipt. A damaged line is
+# each delivered turn needs its own context even for an already-classified
+# message; queued messages receive no receipt before delivery. A discarded
+# preparation records no delivery or receipt. A damaged line is
 # reported and skipped; the rest stays enforced, and a request that any other
 # line still names stays listed by its id.
 # state/.captain-requests-open exists while any request is open, so supervision
