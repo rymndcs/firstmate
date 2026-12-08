@@ -436,8 +436,10 @@ function registerWatchReset(pi: ExtensionAPI, root: string, home: string, state:
 // sends some of those to the model as text when words follow. Leave out any
 // command that can pass words on (/queue, /force, /plan); an unlisted command
 // is recorded with the next delivered one, which is noise but never a loss.
-const ompOnlyCommand = new RegExp(`^/(?:(?:${[
-  "fm-reset", "model", "models", "switch", "effort", "slow", "sampling", "rename", "usage", "memory", "jobs",
+// omp ends an extension command such as /fm-reset only at a space, and sends
+// "/fm-reset: ..." to the model.
+const ompOnlyCommand = new RegExp(`^/(?:fm-reset(?: |$)|(?:${[
+  "model", "models", "switch", "effort", "slow", "sampling", "rename", "usage", "memory", "jobs",
   "session", "mcp", "export", "dump", "stats", "changelog", "move", "cd", "shake", "pin", "unpin",
 ].join("|")})(?:[\\s:]|$)|(?:${[
   "settings", "compact", "handoff", "clear", "fresh", "context", "copy", "open", "login", "logout", "debug", "resume",

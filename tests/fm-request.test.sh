@@ -420,14 +420,15 @@ await type("/new"); await emit("session_switch", {}); await start("seeded by omp
 check(!request("list").includes("/model") && !request("list").includes("/new") && !request("list").includes("ls\n"), "an omp command was captured");
 const lastRecorded = () => readFileSync(`${home}/data/captain-messages.jsonl`, "utf8").trim().split("\n")
   .map(line => JSON.parse(line)).findLast(event => event.event === "message").text;
-for (const handled of ["/model", "/model opus", "/model:opus", "/settings", "/compact", "/fm-reset 1234"]) {
+for (const handled of ["/model", "/model opus", "/model:opus", "/settings", "/compact", "/fm-reset", "/fm-reset 1234"]) {
   await type(handled); await type("hello"); await start("hello");
   await start("seeded by omp");
   check(lastRecorded() === "hello", `${handled} was recorded`);
   await type("/skill:stow again"); await start("expanded skill text");
   check(lastRecorded() === "/skill:stow again", `${handled} was recorded with another command`);
 }
-for (const words of ["/settings are wrong, fix them", "/compact keep the plan", "/modelling question", "/afk", "/queue ship it"]) {
+for (const words of ["/settings are wrong, fix them", "/compact keep the plan", "/modelling question", "/afk", "/queue ship it",
+  "/fm-reset: it is broken, fix it", "/fm-reset\nis broken, fix it"]) {
   await type(words); await type("steer"); await start("steer"); await start("text omp made of it");
   check(lastRecorded() === words, `${words} was lost`);
 }
