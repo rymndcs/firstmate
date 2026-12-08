@@ -223,6 +223,10 @@ grok 0.2.103 (89c3d36fb6f1) [stable]
 omp 18.12.6 passed that live guard on 2026-10-23 with `anthropic/claude-sonnet-5-5` at low thinking, printing `ok - omp/18.12.6 live E2E: fresh-home marker, lock, session_stop guard, async-job wake, arm seatbelt, and away-mode injection`.
 The same run confirmed that omp runs no `.claude/settings.json` command hooks: Claude's Stop auto-arm never wrote `state/.claude-autoarm-epoch`.
 
+omp 19.4.9 was run through that live guard on 2026-12-09 with the same model.
+The fresh-home marker, lock, `session_stop` guard, async-job wake and arm seatbelt steps passed, and the new step printed `ok - omp/19.4.9 captain requests: captured, shown, refused and classified beside a running watcher job`.
+The away-mode injection was not reached: this version draws a `Waiting for background job` spinner while the watcher job runs, and `fm_pane_is_busy` read the idle session as busy until the step timed out.
+
 Pi 0.81.1 repeated the continuity and clean-exit lifecycle on 2026-07-23 after the Calm presentation changes.
 
 Pi same-process session-transition ownership was verified on 2026-07-27 against the tracked extension with a faithful in-process factory rebind (module cache retained, real arm children):

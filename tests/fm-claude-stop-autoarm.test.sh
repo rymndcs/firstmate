@@ -604,7 +604,8 @@ test_fm_lock_status_still_works_with_shared_lib
 test_captain_hold() {
   local dir out status before child command
   dir=$(make_primary_dir "$TMP_ROOT/captain-hold")
-  cp "$ROOT/bin/fm-captain-hold.sh" "$ROOT/bin/fm-captain-hold-prompt.sh" "$ROOT/bin/fm-operational-input.sh" "$dir/bin/"
+  cp "$ROOT/bin/fm-captain-hold.sh" "$ROOT/bin/fm-captain-hold-prompt.sh" "$ROOT/bin/fm-operational-input.sh" \
+    "$ROOT/bin/fm-request.sh" "$ROOT/bin/fm-request.py" "$dir/bin/"
   : > "$dir/state/task.meta"
   write_arm_fixture "$dir" actionable
   FM_HOME="$dir" "$dir/bin/fm-captain-hold.sh" set $'context reminder\n200k'
@@ -639,7 +640,7 @@ test_captain_hold() {
   FM_HOME="$dir" "$dir/bin/fm-captain-hold.sh" clear
   FM_HOME="$dir" "$dir/bin/fm-captain-hold.sh" clear
   out=$(printf '{"prompt":"hello"}' | FM_HOME="$dir" "$dir/bin/fm-captain-hold-prompt.sh")
-  [ -z "$out" ] || fail 'inactive hold received context'
+  assert_not_contains "$out" '/stow then /clear' 'inactive hold received context'
   out=$(run_autoarm "$dir" 2>/dev/null); status=$?
   expect_code 2 "$status" 'dismissal must restore autoarm'
   pass 'captain hold: persistent replies, operational exclusion, explicit dismissal'
@@ -680,7 +681,8 @@ test_captain_hold_midcycle_keeps_queue
 test_captain_hold_operational_carriers() {
   local dir prompt kind classified out before
   dir=$(make_primary_dir "$TMP_ROOT/hold-operational-carriers")
-  cp "$ROOT/bin/fm-captain-hold.sh" "$ROOT/bin/fm-captain-hold-prompt.sh" "$ROOT/bin/fm-operational-input.sh" "$dir/bin/"
+  cp "$ROOT/bin/fm-captain-hold.sh" "$ROOT/bin/fm-captain-hold-prompt.sh" "$ROOT/bin/fm-operational-input.sh" \
+    "$ROOT/bin/fm-request.sh" "$ROOT/bin/fm-request.py" "$dir/bin/"
   FM_HOME="$dir" "$dir/bin/fm-captain-hold.sh" set reminder
   before=$(cat "$dir/state/.captain-hold")
   . "$dir/bin/fm-operational-input.sh"

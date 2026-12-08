@@ -197,6 +197,8 @@ if [ "$watcher_healthy" = false ]; then
         printf '●  %s task(s) in flight, but no watcher has a fresh beacon (last beat: %s, grace %ss).\n' "$in_flight" "$beacon_desc" "$GRACE"
       elif [ "$sources" -gt 0 ]; then
         printf '●  %s process-event source(s) registered, but no watcher has a fresh beacon (last beat: %s, grace %ss).\n' "$sources" "$beacon_desc" "$GRACE"
+      elif [ "$FM_SUP_REQUESTS" = true ]; then
+        printf '●  Captain requests are open, but no watcher has a fresh beacon (last beat: %s, grace %ss).\n' "$beacon_desc" "$GRACE"
       else
         printf '●  X-mode relay polling needs supervision, but no watcher has a fresh beacon (last beat: %s, grace %ss).\n' "$beacon_desc" "$GRACE"
       fi

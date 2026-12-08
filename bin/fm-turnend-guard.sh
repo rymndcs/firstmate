@@ -28,13 +28,15 @@
 # primary checkout - the main home or a genuinely marked secondmate home - and
 # stay a silent, fast no-op inside child task worktrees.
 #
-# Loop-guard, codex/Grok (default) mode: never block twice in the same turn.
+# Loop-guard, codex/Grok (default) mode: the supervision predicate never blocks
+# twice in the same turn.
 # Codex uses stop_hook_active and Grok uses stopHookActive; typed camel-case
 # takes precedence when both spellings are present. A true value means the
-# current stop attempt already follows a block, so this guard always allows it.
+# current stop attempt already follows a block, so the supervision check allows
+# it unless the preceding block was only a request refusal (bin/fm-request.sh).
 # Passive harness adapters provide their own one-follow-up guard before calling
 # this script.
-# That bounds those harnesses to at most one forced continuation per turn -
+# That bounds those harnesses to at most one supervision continuation per turn -
 # never a wedged, un-endable session - while still nagging again on a later turn
 # if the problem persists.
 #
@@ -58,6 +60,11 @@
 #      (default 3) consecutive blocks per session - safely below Claude Code's
 #      hard 8-consecutive-block override - then allow one loud attended
 #      fail-open only for an already verified failure episode.
+#
+# --turn-failed says the provider failed the turn that is ending. It skips only
+# the captain request check, which has no once-per-turn limit and would call a
+# failing provider forever. The message stays unclassified, so the next working
+# turn is refused.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -69,6 +76,7 @@ GRACE=${FM_GUARD_GRACE:-300}
 WATCH="$SCRIPT_DIR/fm-watch.sh"
 CLAUDE_MODE=0
 OMP_MODE=0
+TURN_FAILED=0
 SYNC_WAIT_MS=${FM_CLAUDE_AUTOARM_SYNC_WAIT_MS:-800}
 EPOCH_FRESH=${FM_CLAUDE_AUTOARM_EPOCH_FRESH:-15}
 BLOCK_BUDGET=${FM_CLAUDE_TURNEND_BLOCK_BUDGET:-3}
@@ -80,7 +88,8 @@ for arg in "$@"; do
   case "$arg" in
     --claude) CLAUDE_MODE=1 ;;
     --omp) OMP_MODE=1 ;;
-    *) echo "usage: $(basename "$0") [--claude|--omp]" >&2; exit 2 ;;
+    --turn-failed) TURN_FAILED=1 ;;
+    *) echo "usage: $(basename "$0") [--claude|--omp] [--turn-failed]" >&2; exit 2 ;;
   esac
 done
 
@@ -88,6 +97,43 @@ done
 . "$SCRIPT_DIR/fm-supervision-lib.sh"
 # shellcheck source=bin/fm-primary-scope-lib.sh
 . "$SCRIPT_DIR/fm-primary-scope-lib.sh"
+
+# --- scope precisely to a PRIMARY checkout ----------------------------------
+# A genuinely-marked secondmate home runs its OWN primary firstmate session, so
+# force-INCLUDE it as a guarded primary whether treehouse leased it as a linked
+# worktree (git-dir != git-common-dir) or it is a git-cloned plain checkout. This
+# mirrors the cd-guard's intent that a secondmate's own session is a guarded
+# primary. Only an UNMARKED checkout (or one with an invalid marker) falls
+# through to the linked-worktree exemption: firstmate hands out crewmate/scout
+# task worktrees as genuine linked `git worktree`s (bin/fm-spawn.sh aborts
+# otherwise), whose git-dir lives under the parent repo's .git/worktrees/<name>
+# and differs from the common (shared) git-dir, while a main, non-worktree
+# checkout has the two equal. Child worktrees never carry the gitignored marker,
+# so this exempts them while guarding every real secondmate home.
+fm_primary_scope_matches "$FM_ROOT" "$STATE" || exit 0
+
+# Captain requests come before the payload, every loop guard and every hold: no
+# working turn ends while a captain message is unclassified (bin/fm-request.sh
+# owns the rule). Otherwise only an unusable ledger lets the stop through, and it
+# says so where the captain looks.
+REQUEST_REASON=
+[ "$TURN_FAILED" -eq 1 ] || REQUEST_REASON=$("$SCRIPT_DIR/fm-request.sh" guard 2>&1)
+case $? in
+  0) ;;
+  2)
+    : > "$STATE/.turnend-request-refused"
+    printf '%s\n' "$REQUEST_REASON" >&2
+    exit 2
+    ;;
+  *)
+    case "$REQUEST_REASON" in
+      *'CAPTAIN REQUEST TRACKING IS OFF'*) ;;
+      *) REQUEST_REASON="CAPTAIN REQUEST TRACKING IS OFF: bin/fm-request.sh guard failed. $REQUEST_REASON" ;;
+    esac
+    printf '%s\n' "$REQUEST_REASON" >&2
+    [ "$CLAUDE_MODE" -eq 0 ] || jq -cn --arg text "$REQUEST_REASON" '{systemMessage: $text}'
+    ;;
+esac
 
 # Read the whole turn-end hook payload once; never block on unreadable/absent
 # stdin.
@@ -108,26 +154,19 @@ STOP_HOOK_ACTIVE=$(printf '%s' "$PAYLOAD" | jq -r '
   else false
   end
 ' 2>/dev/null) || exit 0
-if [ "$CLAUDE_MODE" -eq 0 ] && [ "$STOP_HOOK_ACTIVE" = "true" ]; then
+# A host also reports a request refusal as an active stop hook, and that one must
+# not use up this turn's supervision refusal.
+AFTER_REQUEST_REFUSAL=0
+if [ -e "$STATE/.turnend-request-refused" ]; then
+  AFTER_REQUEST_REFUSAL=1
+  rm -f "${STATE:?}/.turnend-request-refused"
+fi
+if [ "$CLAUDE_MODE" -eq 0 ] && [ "$STOP_HOOK_ACTIVE" = "true" ] && [ "$AFTER_REQUEST_REFUSAL" -eq 0 ]; then
   exit 0
 fi
 
-# --- scope precisely to a PRIMARY checkout ----------------------------------
-# A genuinely-marked secondmate home runs its OWN primary firstmate session, so
-# force-INCLUDE it as a guarded primary whether treehouse leased it as a linked
-# worktree (git-dir != git-common-dir) or it is a git-cloned plain checkout. This
-# mirrors the cd-guard's intent that a secondmate's own session is a guarded
-# primary. Only an UNMARKED checkout (or one with an invalid marker) falls
-# through to the linked-worktree exemption: firstmate hands out crewmate/scout
-# task worktrees as genuine linked `git worktree`s (bin/fm-spawn.sh aborts
-# otherwise), whose git-dir lives under the parent repo's .git/worktrees/<name>
-# and differs from the common (shared) git-dir, while a main, non-worktree
-# checkout has the two equal. Child worktrees never carry the gitignored marker,
-# so this exempts them while guarding every real secondmate home.
-fm_primary_scope_matches "$FM_ROOT" "$STATE" || exit 0
-
-# omp: an active captain hold means the captain stopped work, so never force
-# an automatic continuation turn (docs/turnend-guard.md).
+# omp: an active captain hold suppresses supervision continuation; the request
+# check above still applies (docs/turnend-guard.md).
 [ "$OMP_MODE" -eq 0 ] || [ ! -e "$STATE/.captain-hold" ] || exit 0
 
 # --- the actual predicate ----------------------------------------------------
@@ -191,6 +230,8 @@ block_stop() {
       printf '●  %s task(s) in flight, but no live watcher holds this home lock (last beat: %s).\n' "$FM_SUP_IN_FLIGHT" "$FM_SUP_BEACON_DESC"
     elif [ "$FM_SUP_SOURCES" -gt 0 ]; then
       printf '●  %s process-event source(s) registered, but no live watcher holds this home lock (last beat: %s).\n' "$FM_SUP_SOURCES" "$FM_SUP_BEACON_DESC"
+    elif [ "$FM_SUP_REQUESTS" = true ]; then
+      printf '●  Captain requests are open, but no live watcher holds this home lock (last beat: %s).\n' "$FM_SUP_BEACON_DESC"
     elif fm_afk_omp_selected "$STATE" || fm_afk_desktop_selected "$STATE"; then
       printf '●  Selected away-mode delivery needs supervision, but no live watcher holds this home lock (last beat: %s).\n' "$FM_SUP_BEACON_DESC"
     else
@@ -397,6 +438,8 @@ if [ "$terminal_status" -eq 0 ]; then
     NEED_DESC="$FM_SUP_IN_FLIGHT task(s) in flight"
   elif [ "$FM_SUP_SOURCES" -gt 0 ]; then
     NEED_DESC="$FM_SUP_SOURCES process-event source(s) registered"
+  elif [ "$FM_SUP_REQUESTS" = true ]; then
+    NEED_DESC="captain requests open"
   else
     NEED_DESC="X-mode relay polling active"
   fi

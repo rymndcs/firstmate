@@ -1,12 +1,14 @@
 // Firstmate primary-seat adapter for omp (docs/supervision-protocols/omp.md).
 // omp auto-discovers this file from <cwd>/.omp/extensions when the primary is
-// launched from the repo root. It wires three shared owners onto omp's native
+// launched from the repo root. It wires the shared owners onto omp's native
 // extension events; each owner script keeps its own decision and is inert
 // outside the real primary checkout:
 //   session_start -> bin/fm-sessionstart-nudge.sh (docs/sessionstart-nudge.md)
 //   tool_call     -> bin/fm-cd-pretool-check.sh, bin/fm-arm-pretool-check.sh
 //                    (docs/cd-guard.md, docs/arm-pretool-check.md)
 //   session_stop  -> bin/fm-turnend-guard.sh (docs/turnend-guard.md)
+//   input, before_agent_start, message_end, tool_result, agent_end
+//                 -> bin/fm-request.sh, captain request tracking
 // omp runs no .claude/settings.json command hooks, so these are the only
 // firstmate hooks an omp primary gets.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
@@ -17,7 +19,7 @@ import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 
 type LockOwnership = "owned" | "missing" | "other";
-type RunResult = { code: number; stderr: string };
+type RunResult = { code: number; stdout: string; stderr: string };
 
 const extensionFile = fileURLToPath(import.meta.url);
 const root = resolve(dirname(extensionFile), "../..");
@@ -78,14 +80,20 @@ function run(script: string, args: string[], stdin: string | null): Promise<RunR
   const { promise, resolve: done } = Promise.withResolvers<RunResult>();
   const child = spawn(`${root}/bin/${script}`, args, {
     env: childEnv,
-    stdio: [stdin === null ? "ignore" : "pipe", "ignore", "pipe"],
+    stdio: [stdin === null ? "ignore" : "pipe", "pipe", "pipe"],
   });
+  let stdout = "";
   let stderr = "";
+  child.stdout?.setEncoding("utf8").on("data", (chunk) => {
+    stdout += chunk;
+  });
   child.stderr?.on("data", (chunk) => {
     stderr += chunk.toString();
   });
-  child.on("error", () => done({ code: 0, stderr: "" }));
-  child.on("close", (code) => done({ code: code ?? 0, stderr }));
+  child.on("error", (error) => done({ code: 0, stdout: "", stderr: `bin/${script} could not run: ${error.message}` }));
+  child.on("close", (code) => done({ code: code ?? 0, stdout, stderr }));
+  // A script that exits without reading its input must not crash omp.
+  child.stdin?.on("error", () => {});
   if (stdin !== null) child.stdin?.end(stdin);
   return promise;
 }
@@ -423,7 +431,114 @@ function registerWatchReset(pi: ExtensionAPI, root: string, home: string, state:
   };
 }
 
+// Slash commands omp 19.4.9 always runs itself, so they never reach the model:
+// the first group with or without arguments, the second only bare, because omp
+// sends some of those to the model as text when words follow. Leave out any
+// command that can pass words on (/queue, /force, /plan).
+// omp ends an extension command such as /fm-reset only at a space, and sends
+// "/fm-reset: ..." to the model.
+const ompOnlyCommand = new RegExp(`^/(?:fm-reset(?: |$)|(?:${[
+  "model", "models", "switch", "effort", "slow", "sampling", "rename", "usage", "memory", "jobs",
+  "session", "mcp", "export", "dump", "stats", "changelog", "move", "cd", "shake", "pin", "unpin",
+].join("|")})(?:[\\s:]|$)|(?:${[
+  "new", "delete", "settings", "compact", "handoff", "clear", "fresh", "context", "copy", "open", "login", "logout", "debug", "resume",
+  "fork", "branch", "rewind", "tree", "hotkeys", "tools", "extensions", "status", "agents", "hub", "subagents", "skills",
+].join("|")})$)`);
+
+// Captain request tracking; bin/fm-request.sh owns every rule, this only maps
+// omp's events onto it. Text is recorded when typed, before omp can queue or
+// drop it. A command-line prompt is recorded at delivery because omp never
+// sends it through the input event. "!" lines are shell commands.
+function registerRequestTracking(pi: ExtensionAPI) {
+  const customType = "firstmate-requests";
+  let inputSeen = false;
+  let prepared: string | undefined;
+  const request = async (ctx: ExtensionContext, args: string[], stdin: string | null = null) => {
+    const result = await run("fm-request.sh", args, stdin);
+    if (result.stderr.trim() && result.code !== 2) ctx?.ui?.notify(result.stderr.trim(), "error");
+    return result;
+  };
+  const capture = async (text: string, ctx: ExtensionContext) => {
+    const result = await request(ctx, ["capture"], text);
+    if (result.code !== 0) ctx?.ui?.notify("Your last message was NOT recorded by request tracking.", "error");
+  };
+  const inject = async (ctx: ExtensionContext, id: string, prompt: string) => {
+    const { stdout } = await request(ctx, ["inject", id], prompt);
+    const end = stdout.indexOf("\n");
+    return end < 0 ? undefined : { ids: stdout.slice(0, end).split(" "), content: stdout.slice(end + 1).trim() };
+  };
+
+  pi.on("session_switch", (_event, ctx) => {
+    if (isMainAgent(ctx)) prepared = undefined;
+  });
+  pi.on("input", async (event, ctx) => {
+    if (!isMainAgent(ctx)) return;
+    inputSeen = true;
+    const text = event.text.trim();
+    if (text.startsWith("!") || ompOnlyCommand.test(text)) return;
+    await capture(event.text || "[image]", ctx);
+  });
+  pi.on("before_agent_start", async (event, ctx) => {
+    if (!isMainAgent(ctx) || event.reason === "revive") return;
+    if (!inputSeen) await capture(event.prompt || "[image]", ctx);
+    inputSeen = true;
+    const id = randomUUID();
+    prepared = undefined;
+    const injected = await inject(ctx, id, event.prompt || "[image]");
+    if (!injected) return;
+    prepared = id;
+    return { message: { customType, content: injected.content, display: false, details: { ids: injected.ids }, attribution: "agent" } };
+  });
+  // omp may discard a prepared message, so only its arrival in the conversation
+  // is the receipt.
+  pi.on("message_end", async (event, ctx) => {
+    if (!isMainAgent(ctx)) return;
+    const message = event.message;
+    if (message.role === "custom" && message.customType === customType) {
+      const ids = (message.details as { ids?: string[] } | undefined)?.ids;
+      if (ids) {
+        if (prepared && ids.includes(prepared)) prepared = undefined;
+        await request(ctx, ["receipt", ...ids]);
+      }
+    } else if ((message.role === "user" && message.attribution !== "agent") || (message.role === "custom" && message.attribution === "user")) {
+      const text = typeof message.content === "string" ? message.content
+        : message.content.map(part => part.type === "text" ? part.text : "").join("\n");
+      await request(ctx, ["delivered", prepared ?? randomUUID()], text || "[image]");
+    }
+  });
+  // What the captain types into a question dialog arrives as a tool result.
+  pi.on("tool_result", async (event, ctx) => {
+    if (!isMainAgent(ctx) || event.toolName !== "ask" || event.isError) return;
+    const text = event.content.map(part => part.type === "text" ? part.text : "").join("\n");
+    await capture(text, ctx);
+    const id = randomUUID();
+    await request(ctx, ["delivered", id], text);
+    const injected = await inject(ctx, id, text);
+    if (!injected) return;
+    await request(ctx, ["receipt", ...injected.ids]);
+    return { additionalContext: injected.content };
+  });
+  // omp skips session_stop while any async job runs, which is the normal state
+  // of a supervised fleet, so every finished loop is checked here too. A turn
+  // the captain interrupted or the provider failed is left alone; its messages
+  // stay unclassified and the next turn is refused instead.
+  pi.on("agent_end", async (event, ctx) => {
+    if (!isMainAgent(ctx)) return;
+    prepared = undefined;
+    if (event.willContinue && !event.awaitingAsyncWork) return;
+    const last = event.messages.findLast(message => message.role === "assistant");
+    if (!last || last.stopReason === "aborted" || last.stopReason === "error" || ctx.hasPendingMessages()) return;
+    const result = await request(ctx, ["guard"]);
+    if (result.code !== 2) return;
+    // Marked as operational so away mode never takes it for the captain's return.
+    const refusal = await run("fm-operational-input.sh", ["encode", "turn-end-guard"], result.stderr.trim());
+    pi.sendMessage({ customType: "firstmate-requests-refusal", content: refusal.stdout || result.stderr.trim(), display: false, attribution: "agent" },
+      { deliverAs: "followUp", triggerTurn: true });
+  });
+}
+
 export default function (pi: ExtensionAPI) {
+  registerRequestTracking(pi);
   const reset = registerWatchReset(pi, root, fmHome, state);
   pi.on("session_start", (_event, ctx) => {
     // omp rebinds extensions into every subagent session; only the main agent
@@ -470,8 +585,12 @@ export default function (pi: ExtensionAPI) {
   pi.on("session_stop", async (event, ctx) => {
     if (reset.pending(ctx)) return {};
     const payload = JSON.stringify({ stop_hook_active: event.stop_hook_active === true });
-    const result = await run("fm-turnend-guard.sh", ["--omp"], payload);
-    if (result.code !== 2) return {};
+    const failed = event.last_assistant_message?.stopReason === "error";
+    const result = await run("fm-turnend-guard.sh", failed ? ["--omp", "--turn-failed"] : ["--omp"], payload);
+    if (result.code !== 2) {
+      if (result.stderr.trim()) ctx?.ui?.notify(result.stderr.trim(), "error");
+      return {};
+    }
     return {
       decision: "block",
       reason: result.stderr.trim() || "TURN WOULD END BLIND - supervision is off; repair it before ending the turn.",
