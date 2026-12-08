@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 
 HOME, STATE, DATA, CONFIG = map(Path, sys.argv[1:5])
-BIN = Path(__file__).resolve().parent
+BIN = Path(__file__).parent
 BACKLOG = DATA / 'backlog.md'
 OPEN_MARKER = STATE / '.captain-requests-open'
 NOW = int(os.environ.get('FM_REQUEST_NOW') or time.time())

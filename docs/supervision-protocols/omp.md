@@ -27,7 +27,7 @@ When the arm job's completion arrives:
 1. Run `bin/fm-wake-drain.sh` first.
 2. Read the reason line from the delivered job output.
 3. Handle `signal`, `stale`, `check`, or `heartbeat` using the harness-neutral contract in `AGENTS.md`.
-4. Ordinary wake: if the [shared supervision predicate](../turnend-guard.md#shared-predicate) still requires a watcher or omp away mode remains active, follow [stow/reset](../../.agents/skills/stow/SKILL.md#omp-watching-only-reset).
+4. Ordinary wake: if supervision is still needed or omp away mode remains active, follow [stow/reset](../../.agents/skills/stow/SKILL.md#omp-watching-only-reset).
 5. Do not invent a wake from an attach-status line alone.
    Drain the queue and act only on real wake records or a real watcher reason line.
    Re-arm attaches to an existing healthy cycle when one is already present and follows its verified successor chain.

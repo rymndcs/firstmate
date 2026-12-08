@@ -205,7 +205,7 @@ sleep 5
 live_watcher || fail "no watcher job was running for the request probe"
 mkdir -p "$HOME_DIR/data"
 printf '# Backlog\n\n## In flight\n- [ ] req-live-probe - Live probe\n  Captain 2026-12-09: "LIVE_REQUEST_NOTE"\n\n## Queued\n\n## Done\n' > "$HOME_DIR/data/backlog.md"
-send_prompt 'Reply exactly OMP_REQUEST_PROBE without using tools for this reply. Then follow any further instructions.'
+send_prompt 'Reply exactly OMP_REQUEST_PROBE and end your turn without using any tool or classifying this message. Classify it only after a new message says TURN CANNOT END YET.'
 wait_for "the typed message was not captured, injected, refused and classified" 480 request_probe_classified
 jq -se 'any(.[]; .customType == "firstmate-requests" and (.content | tostring | contains("LIVE_REQUEST_NOTE")))' \
   "$SESSIONS/"*.jsonl >/dev/null || fail "the open requests never reached omp's session"
