@@ -48,6 +48,7 @@ wait_for() {  # <description> <attempts> <test command...>
     i=$((i + 1))
   done
   capture >&2
+  cat "$HOME_DIR/data/captain-messages.jsonl" >&2 2>/dev/null
   fail "$what"
 }
 
@@ -83,6 +84,10 @@ watcher_rearmed() {
   [ -n "$pid" ] && [ "$pid" != "$initial_watcher" ] && kill -0 "$pid" 2>/dev/null
 }
 
+no_message_unclassified() {
+  [ -z "$(FM_HOME="$HOME_DIR" "$PROJECT/bin/fm-request.sh" list)" ]
+}
+
 request_probe_classified() {
   jq -se '(map(select(.event == "message" and (.text | contains("OMP_REQUEST_PROBE"))))[0].id) as $id
     | $id != null and any(.[]; .event == "injected" and (.ids | index($id)))
@@ -91,7 +96,7 @@ request_probe_classified() {
 }
 
 seatbelt_denied() {
-  capture | grep -q 'watcher-background'
+  grep -rqs 'watcher-background' "$SESSIONS"
 }
 
 omp_idle() {
@@ -194,7 +199,8 @@ wait_for "the watcher-arm seatbelt did not deny a shell-ampersand arm" 240 seatb
 # 4. Captain requests: with the watcher job running, which makes omp skip
 #    session_stop, a typed message still reaches the ledger, the open requests
 #    reach the model, and the unclassified turn is refused until classified.
-wait_for "omp did not settle after the seatbelt turn" 480 omp_idle
+wait_for "the seatbelt message was not classified" 480 no_message_unclassified
+sleep 5
 live_watcher || fail "no watcher job was running for the request probe"
 mkdir -p "$HOME_DIR/data"
 printf '# Backlog\n\n## In flight\n- [ ] req-live-probe - Live probe\n  Captain 2026-12-09: "LIVE_REQUEST_NOTE"\n\n## Queued\n\n## Done\n' > "$HOME_DIR/data/backlog.md"
@@ -202,11 +208,12 @@ send_prompt 'Reply exactly OMP_REQUEST_PROBE without using tools for this reply.
 wait_for "the typed message was not captured, injected, refused and classified" 480 request_probe_classified
 jq -se 'any(.[]; .customType == "firstmate-requests" and (.content | tostring | contains("LIVE_REQUEST_NOTE")))' \
   "$SESSIONS/"*.jsonl >/dev/null || fail "the open requests never reached omp's session"
+printf 'ok - %s captain requests: captured, shown, refused and classified beside a running watcher job\n' "$OMP_VERSION"
 
 # 5. Away mode: a wake reaches the idle composer once; a running turn and the
 #    captain's unsent draft both defer it.
 : > "$STATE/.afk"
-wait_for "omp did not settle after the seatbelt turn" 240 omp_idle
+wait_for "omp did not settle after the request turn" 240 omp_idle
 sleep 2
 log=$(inject_wake "escalation: omp live probe one") \
   || fail "away-mode injection into an idle omp primary was refused: $log"
