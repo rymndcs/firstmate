@@ -584,7 +584,8 @@ export default function (pi: ExtensionAPI) {
   pi.on("session_stop", async (event, ctx) => {
     if (reset.pending(ctx)) return {};
     const payload = JSON.stringify({ stop_hook_active: event.stop_hook_active === true });
-    const result = await run("fm-turnend-guard.sh", ["--omp"], payload);
+    const failed = event.last_assistant_message?.stopReason === "error";
+    const result = await run("fm-turnend-guard.sh", failed ? ["--omp", "--turn-failed"] : ["--omp"], payload);
     if (result.code !== 2) {
       if (result.stderr.trim()) ctx?.ui?.notify(result.stderr.trim(), "error");
       return {};

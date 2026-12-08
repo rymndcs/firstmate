@@ -131,6 +131,22 @@ test_turnend_guard_never_waives_the_refusal() {
   pass 'turn-end guard: no loop guard or hold waives an unclassified message'
 }
 
+test_failed_turn_skips_only_the_request_check() {
+  make_home failed-turn
+  backlog
+  say 'ship beta' >/dev/null; deliver
+  stop false --omp --turn-failed; expect_code 0 "$STATUS" 'a failed provider was called again to classify a message'
+  [ -z "$OUT" ] || fail "the allowed failed turn printed: $OUT"
+  : > "$HOME_DIR/state/task.meta"
+  stop false --omp --turn-failed; expect_code 2 "$STATUS" 'a failed turn skipped the supervision refusal'
+  assert_contains "$OUT" 'TURN WOULD END BLIND' 'the failed turn was not refused for supervision'
+  assert_not_contains "$OUT" 'ship beta' 'the failed turn was refused for a captain message'
+  stop true --omp --turn-failed; expect_code 0 "$STATUS" 'a provider that keeps failing was refused more than once'
+  stop false --omp; expect_code 2 "$STATUS" 'the next working turn was not refused'
+  assert_contains "$OUT" 'ship beta' 'a failed turn lost the unclassified message'
+  pass 'turn-end guard: a failed turn skips only the request check'
+}
+
 test_injection_receipt_is_required() {
   make_home receipt
   say 'hello' >/dev/null
@@ -407,6 +423,11 @@ await emit("agent_end", { messages: [answer] }, { ...ctx, hasPendingMessages: ()
 check(sent.length === 0, "a queued captain message was talked over");
 await emit("agent_end", { messages: [answer] }, sub);
 check(sent.length === 0, "a subagent's turn end was refused");
+const stop = async (stop_hook_active, stopReason) =>
+  (await emit("session_stop", { stop_hook_active, last_assistant_message: { ...answer, stopReason } })).reason ?? "";
+check((await stop(false, "stop")).includes("ship $& gamma"), "a working turn stopped with an unclassified message");
+check((await stop(true, "error")).includes("TURN WOULD END BLIND"), "a failed turn was not refused for supervision alone");
+check(await stop(true, "error") === "", "a provider that keeps failing was called in a loop");
 await end({ willContinue: true, awaitingAsyncWork: true });
 check(sent.length === 1 && sent[0].options.triggerTurn, "a turn ended unclassified while the watcher job ran");
 check(sent[0].message.content.includes("ship $& gamma"), "the refusal lost the message");
@@ -497,6 +518,7 @@ test_capture_keeps_exact_words_and_skips_machine_input
 test_capture_only_in_the_main_primary
 test_guard_refuses_until_each_message_is_classified
 test_turnend_guard_never_waives_the_refusal
+test_failed_turn_skips_only_the_request_check
 test_injection_receipt_is_required
 test_unreadable_state_allows_loudly
 test_damaged_line_keeps_enforcing

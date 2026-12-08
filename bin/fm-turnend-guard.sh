@@ -59,6 +59,11 @@
 #      (default 3) consecutive blocks per session - safely below Claude Code's
 #      hard 8-consecutive-block override - then allow one loud attended
 #      fail-open only for an already verified failure episode.
+#
+# --turn-failed says the provider failed the turn that is ending. It skips only
+# the captain request check, which has no once-per-turn limit and would call a
+# failing provider forever. The message stays unclassified, so the next working
+# turn is refused.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -70,6 +75,7 @@ GRACE=${FM_GUARD_GRACE:-300}
 WATCH="$SCRIPT_DIR/fm-watch.sh"
 CLAUDE_MODE=0
 OMP_MODE=0
+TURN_FAILED=0
 SYNC_WAIT_MS=${FM_CLAUDE_AUTOARM_SYNC_WAIT_MS:-800}
 EPOCH_FRESH=${FM_CLAUDE_AUTOARM_EPOCH_FRESH:-15}
 BLOCK_BUDGET=${FM_CLAUDE_TURNEND_BLOCK_BUDGET:-3}
@@ -81,7 +87,8 @@ for arg in "$@"; do
   case "$arg" in
     --claude) CLAUDE_MODE=1 ;;
     --omp) OMP_MODE=1 ;;
-    *) echo "usage: $(basename "$0") [--claude|--omp]" >&2; exit 2 ;;
+    --turn-failed) TURN_FAILED=1 ;;
+    *) echo "usage: $(basename "$0") [--claude|--omp] [--turn-failed]" >&2; exit 2 ;;
   esac
 done
 
@@ -104,10 +111,12 @@ done
 # so this exempts them while guarding every real secondmate home.
 fm_primary_scope_matches "$FM_ROOT" "$STATE" || exit 0
 
-# Captain requests come before the payload, every loop guard and every hold: no turn ends while a
-# captain message is unclassified (bin/fm-request.sh owns the rule). Only an
-# unusable ledger lets the stop through, and it says so where the captain looks.
-REQUEST_REASON=$("$SCRIPT_DIR/fm-request.sh" guard 2>&1)
+# Captain requests come before the payload, every loop guard and every hold: no
+# working turn ends while a captain message is unclassified (bin/fm-request.sh
+# owns the rule). Otherwise only an unusable ledger lets the stop through, and it
+# says so where the captain looks.
+REQUEST_REASON=
+[ "$TURN_FAILED" -eq 1 ] || REQUEST_REASON=$("$SCRIPT_DIR/fm-request.sh" guard 2>&1)
 case $? in
   0) ;;
   2)
