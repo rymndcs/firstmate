@@ -88,7 +88,8 @@ Hook-trust bypass did not make that untrusted project layer discoverable.
 This was a probe configuration defect; the guard required no Codex payload change.
 OpenCode could not reach its plugin: even a bare `--version` in an empty directory exited on signal 9, and macOS recorded `SIGKILL (Code Signature Invalid)` with `CODESIGNING / Invalid Page`.
 That is an executable environment failure, and supplies no native guard pass.
-Pi 1.4.0 remains failed-credential evidence: its OpenAI OAuth refresh returned `invalid_grant` before a tool attempt, pending sign-in renewal.
+Pi 1.4.0's native guard probe is skipped on explicit user instruction after its OpenAI OAuth refresh returned `invalid_grant` before a tool attempt.
+No sign-in renewal is required for this delivery, and no native Pi pass is claimed.
 
 The portable regressions are `tests/fm-rules-read-pretool-check.test.sh` and `tests/fm-decision-inbox.test.sh`.
 The opt-in `tests/fm-rules-read-live-e2e.test.sh` exercises installed primary runtimes and fails by runtime name when a read receipt or an attempted blocked action does not reach the shared guard.
