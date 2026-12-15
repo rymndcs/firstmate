@@ -58,10 +58,7 @@ The rendered form must also contain the current title, context and options.
 Answered, mismatched, absent, unrendered or stale cards cannot discharge a current wait.
 The projection does not create cards or answer them.
 
-`bin/fm-turnend-guard.sh` runs the coverage check before its payload-dependent loop guard, captain hold or watcher checks.
-Every working stop attempt is refused while a wait has no matching card.
-Failed provider turns retain the existing no-retry behavior and leave the wait for the next working turn.
-omp also performs the check at `agent_end`, because a live asynchronous watcher can suppress `session_stop`.
+The [turn-end guard contract](turnend-guard.md#captain-request-check) owns check ordering, refusal accounting and failed-turn behavior, including omp's `agent_end` integration.
 
 The reply-context entry points include every pending wait, including missing-card waits, with complete card options and recommendations when available.
 The context instructs firstmate to restate every unanswered question and approval wait on each reply to the user.
