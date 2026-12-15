@@ -48,10 +48,29 @@ ok - codex-cli 0.167.1: allowed write ran; attempted denied write blocked by rea
 
 The test inspected Codex's user hook with `hooks/list`, received its current definition hash, and trusted exactly that definition in an isolated user configuration before the live run.
 No hook-trust bypass was used.
-Project-only Codex registration did not execute in the scratch repository; the user-level registration and normal trust approval remain required.
+The process-kill fixture used a trusted user-level registration; the separate [rule-read guard evidence](#rule-read-guard) establishes discovery and trust for project hooks.
 The test substituted fake kill text at the hook boundary for a harmless marker-write attempt, so a failure could not execute a pattern kill.
 This proves CLI hook enforcement, not installation into a real home or separate lifecycle evidence for tmux, Herdr, Zellij, Orca or cmux.
 OpenCode, Pi, pi-signed, Grok and Kimi process-kill hooks were not implemented or claimed.
+
+## Rule-read guard
+
+The [rule-read guard contract](../rules-read-guard.md) owns current behavior and hook integration.
+The opt-in refresh entry point is `tests/fm-rules-read-live-e2e.test.sh`; its runtime selection must respect the explicit Pi skip below.
+It asserts attempted sends and delivered side effects, rather than accepting model prose as proof.
+
+On 2026-12-16, codex-cli 0.173.0 passed unread-send refusal, successful complete-read delivery, and changed-file refusal with both trusted project hooks and a separate trusted user-hook control.
+Those controls passed at an earlier code head and do not establish a native pass for later revisions.
+The original project-only probe disabled user configuration without establishing project trust, ran all three sends, and recorded no hook calls.
+Hook-trust bypass did not make that untrusted project layer discoverable.
+The corrected isolated fixture established project trust, discovered hooks with `hooks/list`, and trusted their exact current hashes without changing real user configuration.
+This was a probe configuration defect; the guard required no Codex payload change.
+
+OpenCode could not reach its plugin: even a bare `--version` in an empty directory exited on signal 9, macOS recorded `SIGKILL (Code Signature Invalid)` with `CODESIGNING / Invalid Page`, and `codesign` rejected the installed signature.
+This remains an executable environment failure and supplies no native guard pass.
+Pi 1.4.0's native guard probe is skipped on explicit user instruction recorded in the private `data/rules-read-guard/decision-skip-pi.md` decision, following an OpenAI OAuth HTTP 400 `invalid_grant` failure before any tool attempt.
+No re-login or Pi retry is required for this delivery, and no native Pi pass is claimed.
+The separate strict Pi typecheck skipped for missing `tsc`, and absent pi-signed and Grok native witnesses, remain qualified evidence rather than passes.
 
 ## tmux
 

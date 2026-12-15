@@ -551,6 +551,8 @@ export function commandPosition(tokens) {
   let index = 0;
   while (index < words.length && isAssignment(words[index].value)) index += 1;
   const prefixAssignments = index;
+  const assignments = words.slice(0, index);
+  const environmentOptions = [];
   const wrappers = [];
   let unresolvedWrapperOption = false;
   const wrapperPayloads = [];
@@ -569,10 +571,15 @@ export function commandPosition(tokens) {
     if (name === "env") {
       wrappers.push(name);
       const options = consumeWrapperOptions(name, words, index + 1);
+      environmentOptions.push(...words.slice(index + 1, options.index));
       unresolvedWrapperOption ||= options.unresolved;
       wrapperPayloads.push(...options.embeddedPayloads);
       index = options.index;
-      while (words[index] && (words[index].value.startsWith("-") || isAssignment(words[index].value))) index += 1;
+      while (words[index] && (words[index].value.startsWith("-") || isAssignment(words[index].value))) {
+        if (isAssignment(words[index].value)) assignments.push(words[index]);
+        else environmentOptions.push(words[index]);
+        index += 1;
+      }
       command = words[index];
       continue;
     }
@@ -596,7 +603,7 @@ export function commandPosition(tokens) {
     }
     break;
   }
-  return { words, index, command, wrappers, prefixAssignments, unresolvedWrapperOption, wrapperPayloads };
+  return { words, index, command, wrappers, prefixAssignments, unresolvedWrapperOption, wrapperPayloads, assignments, environmentOptions };
 }
 
 const PROTECTED_SCRIPTS = [

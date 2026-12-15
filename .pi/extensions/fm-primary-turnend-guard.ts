@@ -83,17 +83,21 @@ function runGuard(): Promise<{ code: number; stderr: string }> {
 // pi.on("tool_call", ...) can block (verified 2026-07-09 against pi 0.80.5:
 // returning {block: true} prevents the bash command from running). Each owner
 // script owns its own decision and is inert outside the real primary checkout.
-function runChecker(script: string, command: string): Promise<{ code: number; stderr: string }> {
+function runChecker(script: string, command?: string, payload?: string): Promise<{ code: number; stderr: string; stdout: string }> {
   return new Promise((resolveResult) => {
-    const child = spawn(`${root}/bin/${script}`, ["--command", command], {
-      stdio: ["ignore", "ignore", "pipe"],
+    const child = spawn(`${root}/bin/${script}`, command === undefined ? ["--claude"] : ["--command", command], {
+      stdio: ["pipe", "pipe", "pipe"],
     });
     let stderr = "";
+    let stdout = "";
+    child.stdout.on("data", (chunk) => { stdout += chunk.toString(); });
     child.stderr.on("data", (chunk) => {
       stderr += chunk.toString();
     });
-    child.on("error", () => resolveResult({ code: 0, stderr: "" }));
-    child.on("close", (code) => resolveResult({ code: code ?? 0, stderr }));
+    child.on("error", () => resolveResult({ code: command === undefined ? 2 : 0, stderr: `Could not run ${script}`, stdout: "" }));
+    child.on("close", (code) => resolveResult({ code: code ?? 0, stderr, stdout }));
+    child.stdin.on("error", () => {});
+    child.stdin.end(payload ?? "");
   });
 }
 
@@ -106,6 +110,21 @@ function runCdCheck(command: string): Promise<{ code: number; stderr: string }> 
 }
 
 export default function (pi: ExtensionAPI) {
+  const rules = (ctx: { sessionManager: { getSessionId(): string }; cwd: string }, payload: Record<string, unknown>) =>
+    runChecker("fm-rules-read-pretool-check.sh", undefined, JSON.stringify({ session_id: ctx.sessionManager.getSessionId(), cwd: ctx.cwd, ...payload }));
+  pi.on("before_agent_start", async (_event, ctx) => {
+    await rules(ctx, { hook_event_name: "UserPromptSubmit" });
+    const context = spawnSync(`${root}/bin/fm-decision-inbox.sh`, ["context"], { encoding: "utf8" });
+    if (context.stdout.trim()) return { message: { customType: "firstmate-pending-decisions", content: context.stdout, display: false } };
+  });
+  pi.on("tool_call", async (event, ctx) => {
+    const result = await rules(ctx, { hook_event_name: "PreToolUse", tool_name: event.toolName, tool_input: event.input, tool_use_id: event.toolCallId });
+    if (result.code === 2) return { block: true, reason: result.stderr.trim() };
+  });
+  pi.on("tool_result", async (event, ctx) => {
+    await rules(ctx, { hook_event_name: "PostToolUse", tool_name: event.toolName, tool_input: event.input, tool_use_id: event.toolCallId,
+      tool_response: { content: event.content, isError: event.isError } });
+  });
   pi.on?.("session_start", (event) => {
     const reason = String((event as { reason?: unknown }).reason ?? "");
     const nudge = ["startup", "new", "resume"].includes(reason) ? runSessionstartNudge() : "";

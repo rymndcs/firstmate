@@ -708,6 +708,46 @@ test_session_start_leads_with_requests() {
   pass 'session start: every open request and its note print first, past every limit'
 }
 
+test_reply_admission_discovers_checkout_once() {
+  local real_git out calls
+  make_home reply-admission
+  real_git=$(command -v git)
+  mkdir "$HOME_DIR/fakebin"
+  # shellcheck disable=SC2016 # The generated Git recorder expands its own arguments.
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "$FM_GIT_CALLS"\nexec %q "$@"\n' "$real_git" > "$HOME_DIR/fakebin/git"
+  chmod +x "$HOME_DIR/fakebin/git"
+  out=$(printf hello | PATH="$HOME_DIR/fakebin:$PATH" FM_GIT_CALLS="$HOME_DIR/git-calls" req inject admission)
+  assert_contains "$out" 'req-alpha' 'admission lost open request context'
+  [ "${out%%$'\n'*}" = admission ] || fail 'admission lost the delivery id'
+  calls=$(wc -l < "$HOME_DIR/git-calls" | tr -d ' ')
+  [ "$calls" -eq 2 ] || fail "reply admission repeated checkout discovery: $calls Git calls instead of two for the admitted request"
+  pass 'reply admission: one checkout discovery with shared in-process decision context'
+}
+
+test_request_refusal_defers_inbox_scan() {
+  make_home refusal-cost
+  say 'Which scope?' >/dev/null
+  cat > "$HOME_DIR/bin/fm-decision-inbox.sh" <<'SH'
+#!/usr/bin/env bash
+printf 'scan\n' >> "$FM_HOME/state/inbox-scans"
+printf 'Missing inbox card\n' >&2
+exit 2
+SH
+  stop false --omp
+  expect_code 2 "$STATUS" 'an unclassified message must block'
+  assert_contains "$OUT" 'Which scope?' 'the request refusal lost the question'
+  assert_absent "$HOME_DIR/state/inbox-scans" 'a refused request unnecessarily scanned the inbox'
+  req classify m1 question
+  stop true --omp
+  expect_code 2 "$STATUS" 'classified requests must still check pending inbox cards'
+  assert_present "$HOME_DIR/state/inbox-scans" 'a pending card escaped checking after classification'
+  assert_contains "$OUT" 'Missing inbox card' 'the inbox refusal was lost'
+  pass 'request refusal: defer inbox scan until request tracking permits continuation'
+}
+
+test_reply_admission_discovers_checkout_once
+test_request_refusal_defers_inbox_scan
+
 test_capture_keeps_exact_words_and_skips_machine_input
 test_capture_only_in_the_main_primary
 test_guard_refuses_until_each_message_is_classified

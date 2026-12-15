@@ -64,28 +64,20 @@ Each shard is still strictly serial in itself, and separate runners mean no two 
 `.github/workflows/ci.yml` derives the same `n` from `strategy.job-total` rather than a literal, so changing the shard count in either file without the other fails the lane loudly instead of leaving part of the required suite unrun.
 
 Assignment is longest-processing-time bin packing over per-script duration hints embedded in `bin/fm-test-run.sh`.
-The hints came from the `fm-test-timing-portable-serial-*` artifacts of CI run [40911490582](https://github.com/rymndcs/firstmate/actions/runs/40911490582) on 2026-10-29, where the lane ran 109 scripts in 2837394 ms of serial work on `ubuntu-26.04`.
+The historical hints came from the `fm-test-timing-portable-serial-*` artifacts of CI run [40911490582](https://github.com/rymndcs/firstmate/actions/runs/40911490582) on 2026-10-29, where the lane ran 109 scripts in 2837394 ms of serial work on `ubuntu-26.04`.
 Only `tests/fm-tmux-agent-liveness.test.sh` failed there, so its 11272 ms hint is its failure-path duration.
 The hints for `tests/fm-omp-watch-transition.test.sh`, `tests/fm-pr-activity.test.sh`, `tests/fm-jira.test.sh`, and `tests/fm-omp-reset.test.sh` came from the completed `FM_TEST_END` markers of the portable serial jobs in CI run [43090065755](https://github.com/rymndcs/firstmate/actions/runs/43090065755) on 2026-11-11, where each of those four scripts exited 0.
+The `portable_serial_weight_hints` header in `bin/fm-test-run.sh` records the source of the added rules-read and inbox hints.
 A script with no hint gets the conservative `PORTABLE_SERIAL_DEFAULT_WEIGHT_MS` default.
 Hints only affect balance: the coverage guard keeps the partition complete and disjoint whatever they say, so a stale hint costs a slower shard rather than lost coverage.
 
-| Lane | Script count | Estimated duration |
-|---|---:|---:|
-| `portable-serial-1of7` | 1 | 563124 ms (~563.1 s) |
-| `portable-serial-2of7` | 17 | 541967 ms (~542.0 s) |
-| `portable-serial-3of7` | 18 | 541967 ms (~542.0 s) |
-| `portable-serial-4of7` | 18 | 541971 ms (~542.0 s) |
-| `portable-serial-5of7` | 21 | 541965 ms (~542.0 s) |
-| `portable-serial-6of7` | 21 | 541966 ms (~542.0 s) |
-| `portable-serial-7of7` | 19 | 541961 ms (~542.0 s) |
-| imbalance | | 21163 ms |
+Current shard membership is derived by `bin/fm-test-run.sh`; its `--help` owns the inspection-only `--list --lane` interface.
 
 The single longest script, `tests/fm-omp-watch-transition.test.sh` at 563124 ms, is indivisible and is the floor for any shard count.
 Longest-processing-time assignment places it first and adds nothing to its shard while every other shard's estimate stays below it.
 The shard-partition test requires that shard to hold only this script, so the test fails once every other shard has outgrown the floor, which is the signal to revisit the shard count.
 
-Refresh the hints by downloading the per-shard timing artifacts from a green CI run, replacing the `portable_serial_weight_hints` table in `bin/fm-test-run.sh` with the measured `path`/`duration_ms` pairs, and updating the table above:
+Refresh the hints by downloading the per-shard timing artifacts from a green CI run and replacing the `portable_serial_weight_hints` table in `bin/fm-test-run.sh` with the measured `path`/`duration_ms` pairs:
 
 ```sh
 gh run download <run-id> -R kunchenguid/firstmate --pattern 'fm-test-timing-portable-serial-*' -D /tmp/fm-serial

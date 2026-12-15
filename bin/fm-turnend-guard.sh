@@ -33,7 +33,7 @@
 # Codex uses stop_hook_active and Grok uses stopHookActive; typed camel-case
 # takes precedence when both spellings are present. A true value means the
 # current stop attempt already follows a block, so the supervision check allows
-# it unless the preceding block was only a request refusal (bin/fm-request.sh).
+# it unless the preceding block was only an inbox or request refusal.
 # Passive harness adapters provide their own one-follow-up guard before calling
 # this script.
 # That bounds those harnesses to at most one supervision continuation per turn -
@@ -61,10 +61,9 @@
 #      hard 8-consecutive-block override - then allow one loud attended
 #      fail-open only for an already verified failure episode.
 #
-# --turn-failed says the provider failed the turn that is ending. It skips only
-# the captain request check, which has no once-per-turn limit and would call a
-# failing provider forever. The message stays unclassified, so the next working
-# turn is refused.
+# --turn-failed says the provider failed the turn that is ending. It skips the
+# inbox and request checks, whose repeated refusals would call a failing provider
+# forever. Pending messages and waits remain for the next working turn.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -135,6 +134,14 @@ case $? in
     ;;
 esac
 
+if [ "$TURN_FAILED" -eq 0 ]; then
+  "$SCRIPT_DIR/fm-decision-inbox.sh" guard || {
+    INBOX_STATUS=$?
+    : > "$STATE/.turnend-request-refused"
+    exit "$INBOX_STATUS"
+  }
+fi
+
 # Read the whole turn-end hook payload once; never block on unreadable/absent
 # stdin.
 PAYLOAD=$(cat 2>/dev/null || true)
@@ -154,8 +161,8 @@ STOP_HOOK_ACTIVE=$(printf '%s' "$PAYLOAD" | jq -r '
   else false
   end
 ' 2>/dev/null) || exit 0
-# A host also reports a request refusal as an active stop hook, and that one must
-# not use up this turn's supervision refusal.
+# A host also reports inbox and request refusals as active stop hooks; neither
+# may use up this turn's supervision refusal.
 AFTER_REQUEST_REFUSAL=0
 if [ -e "$STATE/.turnend-request-refused" ]; then
   AFTER_REQUEST_REFUSAL=1

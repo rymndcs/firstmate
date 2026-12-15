@@ -96,8 +96,9 @@ function basename(value) {
 // Byte-strip the syntax a shell joins within one word, then look for the steer
 // basename. Used only where the walk has already failed to place a word, so it
 // answers "could this be the steer?" rather than "is this the steer?".
-function mentionsSteer(text) {
-  return text.replace(/[\\'"]/g, "").includes(STEER_BASENAME);
+function mentionsSteer(text, names) {
+  const plain = text.replace(/[\\'"]/g, "");
+  return names.some((name) => plain.includes(name));
 }
 
 // True when commandPosition placed this node as a plain simple command, so its
@@ -114,55 +115,59 @@ function isPlacedSimpleCommand(position) {
   return true;
 }
 
-function nodeInvokesSteer(node, depth) {
+function nodeInvokesSteer(node, depth, names) {
   // commandPosition skips leading assignments and wrappers (command, env,
   // sudo, nohup, timeout, exec) to reach the executed command word.
   const position = commandPosition(node);
 
   for (const payload of position.wrapperPayloads ?? []) {
-    if (invokesSteer(payload, depth + 1)) return true;
+    if (invokesSteer(payload, depth + 1, names)) return true;
   }
   for (const token of node) {
     if (token.type === "group" && typeof token.content === "string") {
-      if (invokesSteer(token.content, depth + 1)) return true;
+      if (invokesSteer(token.content, depth + 1, names)) return true;
       continue;
     }
     if (token.type !== "word") continue;
     for (const sub of token.subs ?? []) {
       if (sub.kind !== "command" || typeof sub.content !== "string") continue;
-      if (invokesSteer(sub.content, depth + 1)) return true;
+      if (invokesSteer(sub.content, depth + 1, names)) return true;
     }
   }
 
-  if (position.command && basename(position.command.value) === STEER_BASENAME) return true;
+  if (position.command && names.includes(basename(position.command.value))) return true;
   if (isPlacedSimpleCommand(position)) return false;
-  return position.words.some((word) => mentionsSteer(word.value));
+  return position.words.some((word) => mentionsSteer(word.value, names));
 }
 
 // True when this program executes the steer anywhere: at top level, inside a
 // subshell or brace group, inside a command substitution, or inside a compound
 // body or executor argument the walk cannot place.
-function invokesSteer(source, depth) {
+function invokesSteer(source, depth, names) {
   // Running out of recursion is the escalation rule's case, not the fail-safe
   // rule's: the bytes are readable and the walk has simply stopped, exactly like
   // the lexer-error branch below and like the shared owner's own bound.
-  if (depth > MAX_NESTING) return mentionsSteer(source);
+  if (depth > MAX_NESTING) return mentionsSteer(source, names);
   const lexed = new Lexer(source).tokenize();
   // Syntax this classifier cannot tokenize at all, such as a `case` list, is the
   // escalation rule's clearest case: the bytes are right here and they carry a
   // steer token the walk can no longer place. A program that does not mention the
   // steer is simply irrelevant to this guard and allows.
-  if (lexed.error) return mentionsSteer(source);
+  if (lexed.error) return mentionsSteer(source, names);
 
   const { nodes } = splitProgram(lexed.tokens);
   for (const node of nodes) {
-    if (nodeInvokesSteer(node, depth)) return true;
+    if (nodeInvokesSteer(node, depth, names)) return true;
   }
   return false;
 }
 
 function decision(command) {
-  return invokesSteer(command, 0) ? { decision: "deny" } : { decision: "allow" };
+  return invokesEntrypoints(command, [STEER_BASENAME]) ? { decision: "deny" } : { decision: "allow" };
+}
+
+function invokesEntrypoints(command, names) {
+  return invokesSteer(command, 0, names);
 }
 
 function parseArguments(argv) {
@@ -211,4 +216,4 @@ if (invokedDirectly()) {
   }
 }
 
-export { decision };
+export { decision, invokesEntrypoints };

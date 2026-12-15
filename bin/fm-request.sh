@@ -16,7 +16,8 @@
 # A message holding both a request and anything else is a request.
 #
 # Hook commands (inert outside the main primary checkout and in secondmate
-# homes). Capture, inject, delivered, receipt, prompt and guard are also inert
+# homes), except inject/prompt supply decision-only reply context there and on
+# operational turns without capturing human requests. These commands are inert
 # in a session that another live session's fleet lock excludes:
 #   capture    message on stdin; records it and prints its m-id. Operational
 #              input (bin/fm-operational-input.sh), task notices and blank text
@@ -113,6 +114,25 @@ arm() {
   FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-check-register.sh" captain-requests >/dev/null
 }
 
+REPLY_ADMITTED=0
+case "${1:-}" in
+  inject|prompt)
+    fm_primary_checkout_matches "$FM_ROOT" || exit 0
+    ! excluded_by_session_lock || exit 0
+    text=$(cat; printf x)
+    text=${text%x}
+    if fm_root_is_secondmate_home "$FM_ROOT" || fm_root_is_secondmate_home "$FM_HOME" || ! is_captain_message "$text"; then
+      context=$("$SCRIPT_DIR/fm-decision-inbox.sh" context 2>&1) || true
+      if [ -n "$context" ]; then
+        [ "$1" != inject ] || printf '%s\n' "${2:?inject needs a delivery id}"
+        printf '%s\n' "$context"
+      fi
+      exit 0
+    fi
+    REPLY_ADMITTED=1
+    ;;
+esac
+
 case "${1:-}" in
   -h|--help|help)
     awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"
@@ -123,8 +143,10 @@ case "${1:-}" in
     if [ "$1" = arm ]; then arm; else ledger stale; fi
     ;;
   capture|inject|delivered|receipt|guard|prompt)
-    in_main_primary || exit 0
-    ! excluded_by_session_lock || exit 0
+    if [ "$REPLY_ADMITTED" -eq 0 ]; then
+      in_main_primary || exit 0
+      ! excluded_by_session_lock || exit 0
+    fi
     case "$1" in
       capture|prompt)
         mkdir -p "$STATE" || {
@@ -136,15 +158,14 @@ case "${1:-}" in
     case "$1" in
       capture) capture ;;
       inject|delivered)
-        text=$(cat; printf x)
-        text=${text%x}
-        is_captain_message "$text" || exit 0
+        if [ "$1" = delivered ]; then
+          text=$(cat; printf x)
+          text=${text%x}
+          is_captain_message "$text" || exit 0
+        fi
         printf '%s' "$text" | ledger "$@"
         ;;
       prompt)
-        text=$(cat; printf x)
-        text=${text%x}
-        is_captain_message "$text" || exit 0
         id=$(printf '%s' "$text" | ledger capture) || {
           printf 'CAPTAIN MESSAGE NOT RECORDED: bin/fm-request.sh capture failed. Tell the captain, and write this message down yourself.\n'
           exit 0

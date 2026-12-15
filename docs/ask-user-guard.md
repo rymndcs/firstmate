@@ -180,9 +180,9 @@ A documented gap with no condition for revisiting it decays into a forgotten one
 
 ### Routes this guard does not cover
 
-Two escalation surfaces are outside a PreToolUse hook's reach, and are recorded here rather than left implicit.
+These routes remain outside this authority guard's coverage.
 
-- **Plain chat.** Firstmate escalating a finding as ordinary prose in its reply is not a tool call, so no PreToolUse hook can see it. `AGENTS.md` section 9 explicitly prefers plain chat for a yes-or-no decision, so this is a real residual gap. Closing it would need a turn-end mechanism, not a PreToolUse one.
+- **Plain chat.** The separate [rule-read and inbox guard](rules-read-guard.md#pending-questions-and-approval-waits) owns turn-end coverage and reply context for pending questions; it does not enforce this guard's per-finding skill load on prose.
 - **`lavish-axi`.** A structured review surface is a third way to put options in front of the captain. It is a `Bash` call and could be added to the steer prefilter in one line, but it was not in the authorized scope of the change that introduced this guard, and widening the deny surface is a captain-owned call.
 - **A steer inside a heredoc body fed to a shell.** Covered under the classifier's stated gap above.
 

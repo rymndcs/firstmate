@@ -6,7 +6,7 @@ Primary scope lives in `bin/fm-primary-scope-lib.sh`, shared with the native ses
 Harness hook files adapt each enabled primary harness integration's turn-end mechanism to that shared predicate.
 
 Related PreToolUse guards deny unsafe commands before execution rather than detecting a blind turn end afterward.
-Their separate owners are [`arm-pretool-check.md`](arm-pretool-check.md), [`cd-guard.md`](cd-guard.md), [`subagent-guard.md`](subagent-guard.md), and [`ask-user-guard.md`](ask-user-guard.md).
+Their separate owners are [`arm-pretool-check.md`](arm-pretool-check.md), [`cd-guard.md`](cd-guard.md), [`subagent-guard.md`](subagent-guard.md), [`ask-user-guard.md`](ask-user-guard.md), and [`rules-read-guard.md`](rules-read-guard.md).
 Do not infer this guard's scope, loop safety, or compatibility tradeoffs for those guards.
 
 ## Current invariant
@@ -19,15 +19,16 @@ The guard remains a backstop; [`watcher-continuity.md`](watcher-continuity.md) o
 
 ## Captain request check
 
-After the primary-scope check and before the hook payload, every loop guard, hold and supervision check, the guard runs `bin/fm-request.sh guard`, whose header owns the rule.
+After the primary-scope check, the guard runs `bin/fm-request.sh guard`, whose header owns the request rule.
+When that check permits continuation, it requires inbox coverage through `bin/fm-decision-inbox.sh guard` before the hook payload, every loop guard, hold and supervision check; [rules-read-guard.md](rules-read-guard.md#pending-questions-and-approval-waits) owns that contract and reply-context listing.
 It refuses the turn end while a captain message is unclassified or was answered without the open requests in context, on every attempt rather than once per turn, except after a turn the provider failed.
-A request refusal never uses up the turn's supervision refusal.
+A request or inbox refusal never uses up the turn's supervision refusal.
 A captain hold does not waive it, because classifying a message starts no work.
-An unusable ledger allows the stop with a `CAPTAIN REQUEST TRACKING IS OFF` warning.
+An unusable request ledger emits a `CAPTAIN REQUEST TRACKING IS OFF` warning and permits the inbox check to run.
 omp skips `session_stop` while any async job runs, including a healthy watcher, so its extension also runs the check on every `agent_end` and starts a follow-up turn on refusal.
 The check never continues a turn the captain interrupts or the provider fails; its messages stay unclassified and the next working turn is refused.
-After a failed turn the omp extension passes `--turn-failed`, which skips only this check, so the supervision check still refuses once.
-Capture and request enforcement run only in the main primary checkout, excluding secondmate homes and child task worktrees; the broader supervision scope below is unchanged.
+After a failed turn the omp extension passes `--turn-failed`, which skips the inbox and request checks, so the supervision check still refuses once.
+Capture and request enforcement run only in the main primary checkout, excluding secondmate homes and child task worktrees; inbox and supervision checks use the broader primary scope below.
 Messages are recorded on omp and Claude primaries only; Codex, OpenCode, Pi and Grok primaries record none, though a pending message or missing receipt left by another session still refuses their stop within each host's own continuation limits.
 Answers typed into omp's question dialogs are recorded; answers typed into Claude's question dialogs are not.
 omp records each model-bound slash message separately when typed; the adapter's `ompOnlyCommand` list excludes commands omp handles itself, and shell-command input beginning `!` is excluded too.
@@ -36,7 +37,6 @@ Claude Code overrides a Stop hook after 8 consecutive refusals and shows hook co
 
 ## Shared predicate
 
-The guard first calls the shared primary scope, then the main-primary request check above, then the supervision predicate.
 A secondmate home runs its own primary Firstmate session, so a genuine `.fm-secondmate-home` marker includes it whether the home is a linked worktree or plain clone.
 The marker must be a regular non-symlink file whose whitespace-stripped first line is a non-empty identifier containing only letters, digits, dots, underscores, and dashes.
 An unmarked checkout or invalid marker falls through to the git-dir check.
@@ -55,7 +55,7 @@ A fresh leftover beacon blocks when the lock is missing, dead, or identity-misma
 
 `FM_STATE_OVERRIDE` wins over `FM_HOME/state`, and `FM_HOME` wins over repository-root `state/`.
 `FM_GUARD_GRACE` controls beacon freshness and defaults to 300 seconds.
-If `jq` is missing or hook stdin is empty, the supervision check allows the stop because it cannot safely read loop-guard fields; the request check has already run.
+If `jq` is missing or hook stdin is empty, the supervision check allows the stop because it cannot safely read loop-guard fields; the request and inbox checks have already run.
 
 ## Harness integrations
 
@@ -74,9 +74,9 @@ Those two scripts own the exact authorization and cleanup mechanics.
 
 Claude and Codex can block a Stop directly with exit status 2 and stderr.
 Both payloads carry `stop_hook_active`.
-In the default Codex mode, a true value lets the second supervision stop finish after one forced continuation; a request refusal does not consume that continuation.
+In the default Codex mode, a true value lets the second supervision stop finish after one forced continuation; the refusal accounting above preserves that continuation after an inbox or request block.
 
-An active [captain hold](supervision-protocols/claude.md#captain-hold) intentionally bypasses watcher recovery for Claude and omp (`--omp`), after the request check above.
+An active [captain hold](supervision-protocols/claude.md#captain-hold) intentionally bypasses watcher recovery for Claude and omp (`--omp`), after the request and inbox checks above.
 Claude runs the guard with `--claude`, which ignores `stop_hook_active` and cooperates with the Stop-owned auto-arm.
 Claude Code sets `stop_hook_active=true` on every stop after any stop-hook continuation, including `asyncRewake` rewakes, which re-opened the 2026-07-21 blind window under the default one-shot behavior.
 The Claude mode waits up to `FM_CLAUDE_AUTOARM_SYNC_WAIT_MS` (default 800 milliseconds) and allows the stop when the watcher is healthy, `state/.claude-autoarm.lock` has a live `autoarm` role owner whose eventual failure must exit 2, or `state/.claude-autoarm-epoch` contains a fresh actionable rewake owned by this event epoch.
@@ -132,7 +132,7 @@ That warning uses `bin/fm-supervision-instructions.sh --repair-line`, so it alwa
 
 ## Regression coverage
 
-`tests/fm-turnend-guard.test.sh` covers the predicate, main and secondmate primary scope, child-worktree exclusion, `FM_HOME` and `FM_STATE_OVERRIDE` precedence, the live-lock and fresh-beacon guard predicate, the cooperative `--claude` claim wait, monotonic failed-epoch progression, bounded attended fail-open, post-alarm continuation suppression, positive recovery reset, Pi logical-run latching, missing-`jq` behavior, all six primary registrations, the omp extension adapter, Grok native and legacy selection, typed field precedence, malformed input, and exactly-one-path safety.
+`tests/fm-turnend-guard.test.sh` covers the predicate, main and secondmate primary scope, child-worktree exclusion, `FM_HOME` and `FM_STATE_OVERRIDE` precedence, inbox-refusal supervision recovery and its ordinary retry bound, the live-lock and fresh-beacon guard predicate, the cooperative `--claude` claim wait, monotonic failed-epoch progression, bounded attended fail-open, post-alarm continuation suppression, positive recovery reset, Pi logical-run latching, missing-`jq` behavior, all six primary registrations, the omp extension adapter, Grok native and legacy selection, typed field precedence, malformed input, and exactly-one-path safety.
 `tests/fm-guard-stale-banner.test.sh` covers the matching pull-guard predicate, including the fresh-leftover-beacon negative control.
 `tests/fm-kimi-harness.test.sh` covers the separate Kimi crew hook's format preservation, idempotence, refusal cases, token guard, spawn registration, and teardown cleanup.
 `tests/fm-supervision-instructions.test.sh` covers recovery-line ownership and pi-signed's identity-preserving reuse of Pi's protocol.

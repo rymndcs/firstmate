@@ -182,7 +182,7 @@ family_for_basename() {
   case "$1" in
     fm-omp-reset.test.sh|fm-omp-reset-submit.test.sh|\
     fm-arm-pretool-check.test.sh|fm-ask-user-authority.test.sh|\
-    fm-ask-user-pretool-check.test.sh|\
+    fm-ask-user-pretool-check.test.sh|fm-rules-read-pretool-check.test.sh|fm-decision-inbox.test.sh|\
     fm-brief.test.sh|fm-vendor-auth-probe.test.sh|\
     fm-calm-pi-extension.test.sh|fm-cd-pretool-check.test.sh|fm-process-pretool-check.test.sh|\
     fm-composer-ghost.test.sh|fm-composer-lib.test.sh|\
@@ -233,7 +233,7 @@ family_for_basename() {
     fm-afk-omp-herdr-live-e2e.test.sh|fm-afk-desktop-live-e2e.test.sh|fm-afk-desktop-policy-live-e2e.test.sh|fm-afk-pi-herdr-return-e2e.test.sh|fm-ask-user-gate-live-e2e.test.sh|\
     fm-codex-continuity-live-e2e.test.sh|fm-grok-continuity-live-e2e.test.sh|\
     fm-grok-stop-live-e2e.test.sh|fm-harness-liveness-drift-live-e2e.test.sh|fm-review-round-live-e2e.test.sh|\
-    fm-omp-reset-live-e2e.test.sh|fm-process-guard-live-e2e.test.sh|\
+    fm-omp-reset-live-e2e.test.sh|fm-process-guard-live-e2e.test.sh|fm-rules-read-live-e2e.test.sh|\
     fm-omp-herdr-live-e2e.test.sh|fm-omp-primary-live-e2e.test.sh|fm-opencode-primary-live-e2e.test.sh|fm-pi-primary-live-e2e.test.sh|\
     fm-quota-array-dispatch-live-e2e.test.sh|fm-send-secondmate-marker-herdr-e2e.test.sh)
       printf '%s\n' live-harness-optin
@@ -414,7 +414,8 @@ list_portable_serial() {
 # artifact recorded in docs/fm-test-portable-shards.md. These are balance hints
 # only: the shard partition stays complete and disjoint whatever they say, so a
 # stale hint costs balance rather than coverage. That doc owns the refresh
-# procedure.
+# procedure. New rules-read/inbox hints are from the 2026-12-16 local macOS run;
+# its live-harness hint measures the default opt-out path used by portable CI.
 portable_serial_weight_hints() {
   cat <<'EOF'
 tests/fm-afk-desktop-live-e2e.test.sh 24
@@ -448,6 +449,7 @@ tests/fm-claude-stop-autoarm-live-e2e.test.sh 12
 tests/fm-claude-stop-autoarm.test.sh 60730
 tests/fm-codex-continuity-live-e2e.test.sh 17
 tests/fm-daemon.test.sh 27663
+tests/fm-decision-inbox.test.sh 5002
 tests/fm-documentation-audiences.test.sh 722
 tests/fm-fleet-snapshot-view.test.sh 7046
 tests/fm-fleet-sync.test.sh 16283
@@ -491,6 +493,8 @@ tests/fm-remote-secondmate-lifecycle-e2e.test.sh 188683
 tests/fm-remote-secondmate-trace-context.test.sh 58156
 tests/fm-review-round-live-e2e.test.sh 14
 tests/fm-review-round.test.sh 21616
+tests/fm-rules-read-live-e2e.test.sh 28
+tests/fm-rules-read-pretool-check.test.sh 6848
 tests/fm-secondmate-harness.test.sh 112324
 tests/fm-secondmate-lifecycle-e2e.test.sh 6039
 tests/fm-secondmate-liveness.test.sh 11702
