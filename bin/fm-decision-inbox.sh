@@ -23,8 +23,4 @@ case "${1:-}" in
   context|guard) ;;
   *) echo 'usage: fm-decision-inbox.sh context|guard' >&2; exit 2 ;;
 esac
-snapshot=$("$SCRIPT_DIR/fm-fleet-snapshot.sh" --json) || {
-  echo 'DECISION INBOX: pending waits could not be read; restore the fleet view before ending the turn.' >&2
-  exit 2
-}
-printf '%s' "$snapshot" | python3 -I "$SCRIPT_DIR/fm-decision-inbox.py" "$1" "$DATA"
+exec python3 -I "$SCRIPT_DIR/fm-decision-inbox.py" "$1" "$DATA" "$STATE"

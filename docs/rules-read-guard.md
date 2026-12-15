@@ -44,7 +44,8 @@ A failed or truncated read cannot release the action.
 
 `bin/fm-decision-inbox.sh` is the shared read-only projection for reply context and inbox coverage.
 Its executable header owns commands, paths and identity details.
-It consumes the canonical fleet snapshot rather than maintaining a second work database.
+Its Python owner also supplies request injection directly, avoiding a second interpreter and repeated checkout admission.
+A fresh conservative scan of metadata, status and backlog markers skips fleet collection only when no wait is possible; candidates still use the canonical fleet snapshot and projection rather than a second work database or cached verdict.
 The shared status fold parses retained history in the current shell, retaining whole-stream semantics without a parser subprocess for each line.
 Open worker decisions preserve their keyed identity, and actionable durable holds preserve their originating task and decision key.
 A completed ship with yolo off or absent and a recorded PR or a ready local branch is represented by the `merge-go` key until its backlog record is Done.

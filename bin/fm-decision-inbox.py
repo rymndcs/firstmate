@@ -3,6 +3,7 @@
 import json
 from html.parser import HTMLParser
 from pathlib import Path
+import subprocess
 import sys
 
 
@@ -122,9 +123,49 @@ def context(waits):
     return '\n'.join(lines)
 
 
+def may_have_waits(state, data):
+    try:
+        backlog = (data / 'backlog.md').read_bytes() if (data / 'backlog.md').exists() else b''
+        if b'captain' in backlog and b'kind:' in backlog:
+            return True
+        for meta in state.glob('*.meta'):
+            if not meta.exists():
+                continue
+            metadata = meta.read_bytes()
+            if b'pr=' in metadata or b'local-only' in metadata:
+                return True
+            status = meta.with_suffix('.status')
+            events = status.read_bytes() if status.exists() else b''
+            if b'needs-decision' in events or b'/pull/' in events:
+                return True
+    except OSError:
+        return True
+    return False
+
+
+def load_waits(state, data):
+    if not may_have_waits(state, data):
+        return []
+    result = subprocess.run([str(Path(__file__).with_name('fm-fleet-snapshot.sh')), '--json'], capture_output=True, text=True)
+    if result.returncode:
+        raise ValueError('pending waits could not be read; restore the fleet view before ending the turn. ' + result.stderr.strip())
+    return projection(json.loads(result.stdout), data)
+
+
+def error_text(error):
+    return f'DECISION INBOX: pending waits could not be verified: {error}. Repair the inbox records before ending the turn.'
+
+
+def context_for_home(state, data):
+    try:
+        return context(load_waits(state, data))
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        return error_text(error)
+
+
 def main():
-    command, data = sys.argv[1], Path(sys.argv[2])
-    waits = projection(json.load(sys.stdin), data)
+    command, data, state = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
+    waits = load_waits(state, data)
     if command == 'context':
         text = context(waits)
         if text:
@@ -139,5 +180,5 @@ if __name__ == '__main__':
     try:
         sys.exit(main())
     except (OSError, ValueError, KeyError, TypeError) as error:
-        print(f'DECISION INBOX: pending waits could not be verified: {error}. Repair the inbox records before ending the turn.', file=sys.stderr)
+        print(error_text(error), file=sys.stderr)
         sys.exit(2)

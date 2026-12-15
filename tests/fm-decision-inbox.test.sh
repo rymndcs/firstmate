@@ -121,8 +121,70 @@ trap 'case "$BASH_COMMAND" in status_open_decisions*|status_line_verb*) printf "
     print(f'R1-4 uninstrumented guard elapsed_s={time.monotonic() - started:.4f}', flush=True)
     print('ok - R1-4: complete 20-by-2000 history projects pending keyed options and matching coverage without per-line parser subprocesses')
 
+def no_waits():
+    cost = tmp / 'no-waits'
+    for name in ('state', 'data', 'config'):
+        (cost / name).mkdir(parents=True)
+    (cost / 'AGENTS.md').touch()
+    subprocess.run(['git', 'init', '-q', str(cost)], check=True)
+    shutil.copytree(home / 'bin', cost / 'bin')
+    snapshot = cost / 'bin/fm-fleet-snapshot.sh'
+    snapshot.rename(cost / 'bin/fm-fleet-snapshot.real.sh')
+    snapshot.write_text('#!/usr/bin/env bash\nprintf "scan\\n" >> "$FM_HOME/state/snapshot-calls"\nexec "$FM_HOME/bin/fm-fleet-snapshot.real.sh" "$@"\n')
+    snapshot.chmod(0o755)
+    cost_env = {**env, 'FM_HOME':str(cost), 'FM_ROOT_OVERRIDE':str(cost), 'FM_STATE_OVERRIDE':str(cost / 'state'), 'FM_DATA_OVERRIDE':str(cost / 'data'), 'FM_CONFIG_OVERRIDE':str(cost / 'config')}
+    backlog = cost / 'data/backlog.md'
+    backlog.write_text('## In flight\n\n## Queued\n\n## Done\n')
+    def invoke(command='guard', expected=0):
+        result = subprocess.run([str(cost / 'bin/fm-decision-inbox.sh'), command], env=cost_env, capture_output=True, text=True)
+        assert result.returncode == expected, (result.stdout, result.stderr)
+        return result.stdout + result.stderr
+    (cost / 'state/gone.meta').symlink_to('missing-meta')
+    invoke()
+    invoke('context')
+    assert not (cost / 'state/snapshot-calls').exists(), 'empty reply/stop still launches the full fleet snapshot'
+    backlog.write_text('## In flight\n- [ ] req-alpha - Ordinary request (repo: firstmate)\n  Captain: do this\n\n## Queued\n\n## Done\n')
+    meta, status = cost / 'state/alpha.meta', cost / 'state/alpha.status'
+    meta.write_text('kind=scout\nproject=projects/firstmate\n')
+    status.write_text('working: ordinary progress\n')
+    invoke()
+    assert not (cost / 'state/snapshot-calls').exists(), 'a nonwaiting worker still launches the full snapshot'
+    status.write_text('needs-decision [key=scope]: Which scope?\nworking: unrelated progress\n')
+    assert 'Which scope?' in invoke(expected=2)
+    assert 'scope' in invoke('context')
+    meta.unlink(); status.unlink()
+    calls = (cost / 'state/snapshot-calls').read_text()
+    invoke()
+    assert (cost / 'state/snapshot-calls').read_text() == calls, 'deleted candidates were cached'
+    for metadata, event in (
+        ('kind=ship\npr=https://github.com/example/app/pull/12\n', 'done: ready\n'),
+        ('kind=ship\n', 'done: PR https://github.com/example/app/pull/12 ready\n'),
+        ('kind=ship\nmode=local-only\n', 'done: ready\n'),
+    ):
+        meta.write_text(metadata); status.write_text(event)
+        assert 'merge-go' in invoke(expected=2)
+    meta.unlink(); status.unlink()
+    backlog.write_text('## In flight\n\n## Queued\n- [ ] hold-scope - Choose scope (kind: captain, hold-kind: captain, hold: choose a scope)\n  Origin: alpha\n  Decision key: scope\n\n## Done\n')
+    assert 'scope' in invoke(expected=2)
+    backlog.write_text('## In flight\n\n## Queued\n\n## Done\n')
+    meta.mkdir()
+    before = (cost / 'state/snapshot-calls').read_text()
+    invoke()
+    assert (cost / 'state/snapshot-calls').read_text() != before, 'unreadable candidates did not use the canonical fallback'
+    (cost / 'bin/fm-fleet-snapshot.real.sh').write_text("#!/usr/bin/env bash\ncat <<'JSON'\n" + json.dumps({"backlog":{"records":[]}, "tasks":[]}) + "\nJSON\necho 'injected snapshot failure' >&2\nexit 1\n")
+    assert 'DECISION INBOX' in invoke('context', 2)
+    backlog.write_text('## In flight\n- [ ] req-alpha - Ordinary request\n\n## Queued\n\n## Done\n')
+    injected = subprocess.run([str(cost / 'bin/fm-request.sh'), 'inject', 'failed-view'], input='hello', env=cost_env, capture_output=True, text=True)
+    assert injected.returncode == 0, injected.stderr
+    assert injected.stdout.splitlines()[0] == 'failed-view' and 'req-alpha' in injected.stdout and 'DECISION INBOX' in injected.stdout, injected.stdout
+    print('ok - empty/nonwaiting stops skip snapshots; fresh keyed questions, PRs, local branches, holds and source failures keep canonical enforcement')
+
 selected = os.environ['INBOX_TEST_CASE']
-assert selected in ('all', 'reply-paths', 'large-history'), selected
+assert selected in ('all', 'reply-paths', 'large-history', 'no-waits'), selected
+if selected in ('all', 'no-waits'):
+    no_waits()
+if selected == 'no-waits':
+    sys.exit(0)
 if selected in ('all', 'reply-paths'):
     reply_paths()
 if selected == 'reply-paths':

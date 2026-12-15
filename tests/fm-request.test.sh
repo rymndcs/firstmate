@@ -720,8 +720,8 @@ test_reply_admission_discovers_checkout_once() {
   assert_contains "$out" 'req-alpha' 'admission lost open request context'
   [ "${out%%$'\n'*}" = admission ] || fail 'admission lost the delivery id'
   calls=$(wc -l < "$HOME_DIR/git-calls" | tr -d ' ')
-  [ "$calls" -eq 4 ] || fail "reply admission repeated checkout discovery: $calls Git calls instead of four for request and inbox"
-  pass 'reply admission: one checkout discovery per request and inbox owner'
+  [ "$calls" -eq 2 ] || fail "reply admission repeated checkout discovery: $calls Git calls instead of two for the admitted request"
+  pass 'reply admission: one checkout discovery with shared in-process decision context'
 }
 
 test_request_refusal_defers_inbox_scan() {

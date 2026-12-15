@@ -6,6 +6,7 @@ import inspect
 import json
 import os
 import re
+import runpy
 import subprocess
 import sys
 import time
@@ -372,8 +373,9 @@ def main(command, *args):
     elif command == 'inject':
         if len(args) != 1:
             raise Refused('inject needs a delivery id')
-        decisions = subprocess.run([str(BIN / 'fm-decision-inbox.sh'), 'context'], capture_output=True, text=True)
-        parts = [requests_text(open_requests(ledger, record=True)), messages_text(ledger), decisions.stdout, decisions.stderr]
+        inbox = runpy.run_path(str(BIN / 'fm-decision-inbox.py'))
+        decisions = inbox['context_for_home'](STATE, DATA)
+        parts = [requests_text(open_requests(ledger, record=True)), messages_text(ledger), decisions]
         print('\n'.join([args[0], *filter(None, parts)]) if any(parts) else args[0] + '\nNo open captain requests.')
     elif command == 'delivered':
         if len(args) != 1:
