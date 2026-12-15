@@ -22,7 +22,7 @@ The guard remains a backstop; [`watcher-continuity.md`](watcher-continuity.md) o
 After the primary-scope check, the guard first requires inbox coverage for pending questions and approval waits through `bin/fm-decision-inbox.sh guard`; [rules-read-guard.md](rules-read-guard.md#pending-questions-and-approval-waits) owns that contract and reply-context listing.
 Before the hook payload, every loop guard, hold and supervision check, it then runs `bin/fm-request.sh guard`, whose header owns the request rule.
 It refuses the turn end while a captain message is unclassified or was answered without the open requests in context, on every attempt rather than once per turn, except after a turn the provider failed.
-A request refusal never uses up the turn's supervision refusal.
+A request or inbox refusal never uses up the turn's supervision refusal.
 A captain hold does not waive it, because classifying a message starts no work.
 An unusable ledger allows the stop with a `CAPTAIN REQUEST TRACKING IS OFF` warning.
 omp skips `session_stop` while any async job runs, including a healthy watcher, so its extension also runs the check on every `agent_end` and starts a follow-up turn on refusal.
@@ -75,7 +75,7 @@ Those two scripts own the exact authorization and cleanup mechanics.
 
 Claude and Codex can block a Stop directly with exit status 2 and stderr.
 Both payloads carry `stop_hook_active`.
-In the default Codex mode, a true value lets the second supervision stop finish after one forced continuation; a request refusal does not consume that continuation.
+In the default Codex mode, a true value lets the second supervision stop finish after one forced continuation; the refusal accounting above preserves that continuation after an inbox or request block.
 
 An active [captain hold](supervision-protocols/claude.md#captain-hold) intentionally bypasses watcher recovery for Claude and omp (`--omp`), after the request check above.
 Claude runs the guard with `--claude`, which ignores `stop_hook_active` and cooperates with the Stop-owned auto-arm.
@@ -133,7 +133,7 @@ That warning uses `bin/fm-supervision-instructions.sh --repair-line`, so it alwa
 
 ## Regression coverage
 
-`tests/fm-turnend-guard.test.sh` covers the predicate, main and secondmate primary scope, child-worktree exclusion, `FM_HOME` and `FM_STATE_OVERRIDE` precedence, the live-lock and fresh-beacon guard predicate, the cooperative `--claude` claim wait, monotonic failed-epoch progression, bounded attended fail-open, post-alarm continuation suppression, positive recovery reset, Pi logical-run latching, missing-`jq` behavior, all six primary registrations, the omp extension adapter, Grok native and legacy selection, typed field precedence, malformed input, and exactly-one-path safety.
+`tests/fm-turnend-guard.test.sh` covers the predicate, main and secondmate primary scope, child-worktree exclusion, `FM_HOME` and `FM_STATE_OVERRIDE` precedence, inbox-refusal supervision recovery and its ordinary retry bound, the live-lock and fresh-beacon guard predicate, the cooperative `--claude` claim wait, monotonic failed-epoch progression, bounded attended fail-open, post-alarm continuation suppression, positive recovery reset, Pi logical-run latching, missing-`jq` behavior, all six primary registrations, the omp extension adapter, Grok native and legacy selection, typed field precedence, malformed input, and exactly-one-path safety.
 `tests/fm-guard-stale-banner.test.sh` covers the matching pull-guard predicate, including the fresh-leftover-beacon negative control.
 `tests/fm-kimi-harness.test.sh` covers the separate Kimi crew hook's format preservation, idempotence, refusal cases, token guard, spawn registration, and teardown cleanup.
 `tests/fm-supervision-instructions.test.sh` covers recovery-line ownership and pi-signed's identity-preserving reuse of Pi's protocol.

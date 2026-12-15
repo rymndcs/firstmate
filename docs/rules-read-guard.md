@@ -13,7 +13,7 @@ The invocation walker is shared with the ask-user command policy; inspecting a s
 Script help remains available, but sending a worker the literal message `--help` is still a send.
 
 Applicable files are the operational home's `data/captain.md`, `data/learnings.md`, and `CLAUDE.local.md`, every current `~/.claude/rules/always/*.md`, and the project rule paths in `13-project-rules.md`.
-Worker selectors resolve through recorded metadata in the command's effective home, state and data directories; brief and spawn arguments identify their projects, including batch pairs.
+Worker selectors resolve through recorded metadata in the command's effective home, state and data directories; brief and spawn subjects follow their documented positional, batch and secondmate grammars without treating options or their values as subjects.
 Literal command-local routing assignments are carried through the shared wrapper parser; routing that cannot be attributed is refused with a direct-command remedy.
 An unattributed question uses the active project set.
 Each unknown non-firstmate project conservatively requires all mapped project files before a batch's rule sets are combined.
@@ -82,16 +82,8 @@ The native probe uses an isolated user configuration, trusts the synthetic proje
 It does not bypass hook trust or change the real user's configuration.
 The [Codex hook reference](https://developers.openai.com/codex/hooks) owns the discovery and trust contract.
 
-On 2026-12-16, codex-cli 0.173.0 passed unread-send refusal, successful complete-read delivery, and changed-file refusal with both trusted project hooks and a separate trusted user-hook control.
-The original project-only probe had disabled user configuration without establishing project trust: it ran all three sends and recorded no hook calls.
-Hook-trust bypass did not make that untrusted project layer discoverable.
-This was a probe configuration defect; the guard required no Codex payload change.
-OpenCode could not reach its plugin: even a bare `--version` in an empty directory exited on signal 9, and macOS recorded `SIGKILL (Code Signature Invalid)` with `CODESIGNING / Invalid Page`.
-That is an executable environment failure, and supplies no native guard pass.
-Pi 1.4.0's native guard probe is skipped on explicit user instruction after its OpenAI OAuth refresh returned `invalid_grant` before a tool attempt.
-No sign-in renewal is required for this delivery, and no native Pi pass is claimed.
+The [runtime verification record](verification/runtime-backends.md#rule-read-guard) owns the dated native evidence and its limits, including the OpenCode environment failure and explicit Pi probe skip.
 
 The portable regressions are `tests/fm-rules-read-pretool-check.test.sh` and `tests/fm-decision-inbox.test.sh`.
 The opt-in `tests/fm-rules-read-live-e2e.test.sh` exercises installed primary runtimes and fails by runtime name when a read receipt or an attempted blocked action does not reach the shared guard.
 It asserts attempted tool calls and delivered side effects, rather than accepting a model's description of success.
-The native results above cover this guard; the [runtime verification record](verification/runtime-backends.md) retains earlier evidence for other runtime guarantees.

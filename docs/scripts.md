@@ -44,6 +44,10 @@ The shared no-mistakes gate refusal for fleet lifecycle entrypoints is summarize
 | `fm-subagent-pretool-check.sh` | Primary-home delegation-shape PreToolUse guard (docs/subagent-guard.md) |
 | `fm-ask-user-pretool-check.sh` | Per-finding PreToolUse gate forcing the ask-user-authority skill (docs/ask-user-guard.md) |
 | `fm-ask-user-command-policy.mjs` | Semantic owner of the ask-user gate's steer command-word decision (docs/ask-user-guard.md) |
+| `fm-rules-read-pretool-check.sh` | Primary-home transport for current whole-rule read receipts (docs/rules-read-guard.md) |
+| `fm-rules-read-guard.py` | Session receipt, applicable-rule and protected-command subject owner (docs/rules-read-guard.md) |
+| `fm-rules-read-command-policy.mjs` | Classify protected commands, literal routing and whole-file shell reads (docs/rules-read-guard.md) |
+| `fm-decision-inbox.sh` | Read-only pending-wait context and inbox coverage, implemented by `fm-decision-inbox.py` (docs/rules-read-guard.md) |
 | `fm-process-pretool-check.sh` | Scoped PreToolUse transport for the worker and validation process-kill guard (docs/process-kill-guard.md) |
 | `fm-process-command-policy.mjs` | Owner of the process-kill guard's literal word-filter decision (docs/process-kill-guard.md) |
 | `fm-supervision-instructions.sh` | Render the session-start primary-harness supervision block or the one-line repair instruction |

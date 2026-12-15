@@ -33,7 +33,7 @@
 # Codex uses stop_hook_active and Grok uses stopHookActive; typed camel-case
 # takes precedence when both spellings are present. A true value means the
 # current stop attempt already follows a block, so the supervision check allows
-# it unless the preceding block was only a request refusal (bin/fm-request.sh).
+# it unless the preceding block was only an inbox or request refusal.
 # Passive harness adapters provide their own one-follow-up guard before calling
 # this script.
 # That bounds those harnesses to at most one supervision continuation per turn -
@@ -161,8 +161,8 @@ STOP_HOOK_ACTIVE=$(printf '%s' "$PAYLOAD" | jq -r '
   else false
   end
 ' 2>/dev/null) || exit 0
-# A host also reports a request refusal as an active stop hook, and that one must
-# not use up this turn's supervision refusal.
+# A host also reports inbox and request refusals as active stop hooks; neither
+# may use up this turn's supervision refusal.
 AFTER_REQUEST_REFUSAL=0
 if [ -e "$STATE/.turnend-request-refused" ]; then
   AFTER_REQUEST_REFUSAL=1
