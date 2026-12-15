@@ -175,8 +175,8 @@ fm_composer_idle_matches() {
   local content=$1 idle_re=$2 idle_case=$3
   [ -n "$idle_re" ] || return 1
   case "$idle_case" in
-    insensitive) printf '%s' "$content" | grep -qiE "$idle_re" ;;
-    *) printf '%s' "$content" | grep -qE "$idle_re" ;;
+    insensitive) printf '%s' "$content" | grep -iE "$idle_re" >/dev/null ;;
+    *) printf '%s' "$content" | grep -E "$idle_re" >/dev/null ;;
   esac
 }
 

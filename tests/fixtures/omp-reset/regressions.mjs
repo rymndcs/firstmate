@@ -129,11 +129,12 @@ function admitHeartbeat() {
   }
 }
 let rearmCalls = 0;
-async function rearm(context, claim = '') {
+async function rearm(context, claim = '', defer = false) {
   const event = { toolName: 'bash', toolCallId: `after-context-refusal-${++rearmCalls}`, input: {
     command: `[ -f config/x-mode.env ] && . config/x-mode.env; exec bin/fm-watch-arm.sh${claim}`,
     async: true, timeout: 0,
   } };
+  const expectedInput = { ...event.input };
   let input = event.input;
   for (const handler of handlers.get('tool_call') ?? []) {
     const result = await handler({ ...event, input }, context);
@@ -142,10 +143,17 @@ async function rearm(context, claim = '') {
   }
   assert.equal(input.async, true, 'context transport must retain native tracked execution');
   assert.equal(input.timeout, 0, 'context transport must retain the unbounded arm timeout');
-  return spawnSync('bash', ['-c', input.command], { cwd: home, encoding: 'utf8', env: {
+  assert.deepEqual(input, expectedInput, 'context transport must preserve every visible bash input byte');
+  for (const handler of handlers.get('tool_call') ?? []) {
+    const result = await handler({ ...event, input }, context);
+    input = result?.input ?? input;
+  }
+  assert.deepEqual(input, expectedInput, 'repeated hooks must not accumulate command prefixes');
+  const execute = () => spawnSync('bash', ['-c', input.command], { cwd: home, encoding: 'utf8', env: {
     ...process.env, OMPCODE: '1', PI_SESSION_ID: session, PI_TOOL_CALL_ID: event.toolCallId,
     FM_OMP_CONTEXT_PERCENT: '60',
   } });
+  return defer ? execute : execute();
 }
 extension(pi);
 mkdirSync(`${home}/state/classifier-away`, { recursive: true });
@@ -355,6 +363,40 @@ if (scenario === 'blank-editor') {
     assert.equal(afterProbe.some(result => result?.block), false,
       'the actual-owner probe must not leave primary scope active for later reset scenarios');
   }
+} else if (scenario === 'context-overlapping') {
+  await arm();
+  admitHeartbeat();
+  contextUsage = { percent: 41 };
+  const high = await rearm(ctx, '', true);
+  contextUsage = { percent: 1 };
+  const low = await rearm(ctx, '', true);
+  await emit('tool_result', { toolName: 'bash', toolCallId: 'after-context-refusal-1', content: [], isError: false,
+    details: { async: { state: 'running', jobId: 'pending-high' } } });
+  const ordinary = { command: 'printf ordinary', name: 'ordinary-service', timeout: 19, notify: 'ordinary' };
+  const expectedOrdinary = { ...ordinary };
+  let ordinaryInput = ordinary;
+  for (let repeat = 0; repeat < 3; repeat++) {
+    for (const handler of handlers.get('tool_call') ?? []) {
+      const result = await handler({ toolName: 'bash', toolCallId: 'ordinary-call', input: ordinaryInput }, ctx);
+      ordinaryInput = result?.input ?? ordinaryInput;
+    }
+    assert.deepEqual(ordinaryInput, expectedOrdinary, 'ordinary named commands must retain all visible input bytes across repeated hooks');
+  }
+  await emit('tool_result', { toolName: 'bash', toolCallId: 'ordinary-call', input: ordinary, content: [], isError: false });
+  assert.equal(JSON.parse(readFileSync(`${home}/state/.omp-context-percent`, 'utf8')).calls['ordinary-call'], undefined,
+    'completed calls must release their context transport entries');
+  for (const handler of handlers.get('tool_call') ?? []) {
+    await handler({ toolName: 'bash', toolCallId: 'sub-call', input: { command: 'printf subagent' } }, {
+      ...ctx, agent: { kind: 'sub' }, sessionManager: { getSessionId: () => 'sub-session' },
+    });
+  }
+  for (const handler of handlers.get('tool_result') ?? []) {
+    await handler({ toolName: 'bash', toolCallId: 'after-context-refusal-1', content: [], isError: false }, {
+      ...ctx, agent: { kind: 'sub' },
+    });
+  }
+  assert.equal(high().status, 2, 'overlapping low-context calls must not replace an earlier high-context reading');
+  assert.equal(low().status, 0, 'overlapping calls must each receive their own current reading');
 } else if (scenario === 'context-rearm-fresh') {
   await arm();
   admitHeartbeat();

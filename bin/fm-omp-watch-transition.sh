@@ -4,7 +4,9 @@
 # Reasons: work-pending, unanswered-input, chat-question, stow-incomplete,
 # decision, idle-recheck, unknown, watching-only. Semantic work/input reasons
 # remain claims. A verified clean bare/watching-only arm exits 2 naming
-# firstmate_watch_reset only above 40% native FM_OMP_CONTEXT_PERCENT usage.
+# firstmate_watch_reset only above 40% native context usage, transported in
+# .omp-context-percent by session/tool call without changing bash command text.
+# FM_OMP_CONTEXT_PERCENT remains the fallback when that transport is absent.
 # Lower or unavailable usage allows plain arming; unknown evidence warns and allows.
 #
 # Sole authority: state/.omp-watch-transition, private atomic regular JSON v1.
@@ -257,7 +259,12 @@ record_drain() {
     '.classes=(.classes + $classes | unique) | .watermark=$watermark | .batch=$batch | .uncertain=(.uncertain or ($classes | index("unknown") != null)) | .recovery=null' | publish || return 1
 }
 arm_transition() {
-  local claim=$1 detail=$2 verdict=allow observed generation=1 watermark=0 batch='' successor current
+  local claim=$1 detail=$2 verdict=allow observed generation=1 watermark=0 batch='' successor current percent
+  percent=${FM_OMP_CONTEXT_PERCENT:-}
+  if [ -e "$STATE/.omp-context-percent" ] || [ -L "$STATE/.omp-context-percent" ]; then
+    percent=$(fm_state_path read "$STATE/.omp-context-percent" | jq -r --arg session "$SESSION" --arg call "$CALL" \
+      'if .session == $session then .calls[$call] else null end' 2>/dev/null) || percent=''
+  fi
   case "$claim" in
     ''|watching-only|unknown|work-pending|unanswered-input|chat-question|stow-incomplete|decision|idle-recheck) ;;
     *) echo 'watcher: invalid --transition; see fm-watch-arm.sh --help' >&2; return 2 ;;
@@ -271,7 +278,7 @@ arm_transition() {
   observed=$OBSERVED
   case "$claim" in
     ''|watching-only)
-      if [ "$observed" = clean ] && jq -en --arg percent "${FM_OMP_CONTEXT_PERCENT:-}" '$percent | tonumber? | . > 40' >/dev/null 2>&1; then
+      if [ "$observed" = clean ] && jq -en --arg percent "$percent" '$percent | tonumber? | . > 40' >/dev/null 2>&1; then
         verdict=refuse
       fi ;;
     decision|idle-recheck) [ "$observed" = "$claim" ] || observed=unknown ;;

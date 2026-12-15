@@ -559,6 +559,28 @@ function registerRulesRead(pi: ExtensionAPI) {
 }
 
 export default function (pi: ExtensionAPI) {
+  let contextSession = "";
+  let contextCalls: Record<string, number | null> = {};
+  const saveContext = () => {
+    mkdirSync(state, { recursive: true });
+    const file = `${state}/.omp-context-percent`;
+    const temporary = `${file}.${randomUUID()}`;
+    writeFileSync(temporary, JSON.stringify({ session: contextSession, calls: contextCalls }) + "\n", { mode: 0o600, flag: "wx" });
+    renameSync(temporary, file);
+  };
+  pi.on("tool_result", (event, ctx) => {
+    if (!isMainAgent(ctx) || event.toolName !== "bash" || event.details?.async?.state === "running") return;
+    delete contextCalls[event.toolCallId];
+    saveContext();
+  });
+  const resetContext = (_event: unknown, ctx: ExtensionContext) => {
+    if (!isMainAgent(ctx)) return;
+    contextSession = ctx?.sessionManager?.getSessionId?.() ?? "";
+    contextCalls = {};
+    saveContext();
+  };
+  pi.on("session_start", resetContext);
+  pi.on("session_switch", resetContext);
   registerRequestTracking(pi);
   registerRulesRead(pi);
   const reset = registerWatchReset(pi, root, fmHome, state);
@@ -597,8 +619,15 @@ export default function (pi: ExtensionAPI) {
     if (armResult.code === 2) {
       return { block: true, reason: armResult.stderr.trim() || "denied by the watcher-arm PreToolUse seatbelt" };
     }
-    const percent = JSON.stringify(ctx?.getContextUsage?.()?.percent ?? null);
-    return { input: { ...event.input, command: `export FM_OMP_CONTEXT_PERCENT='${percent}';\n${command}` } };
+    if (!isMainAgent(ctx)) return { input: event.input };
+    const session = ctx?.sessionManager?.getSessionId?.() ?? "";
+    if (contextSession !== session) {
+      contextSession = session;
+      contextCalls = {};
+    }
+    contextCalls[event.toolCallId] = ctx?.getContextUsage?.()?.percent ?? null;
+    saveContext();
+    return { input: event.input };
   });
 
   // omp fires session_stop only for the main session, awaits it before the turn

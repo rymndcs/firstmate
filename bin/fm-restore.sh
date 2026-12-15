@@ -199,7 +199,7 @@ EOF
   fi
   while IFS= read -r rel; do
     [ -n "$rel" ] || continue
-    if [ -n "$EXCLUDE_RE" ] && printf '%s\n' "$rel" | grep -Eq "$EXCLUDE_RE"; then
+    if [ -n "$EXCLUDE_RE" ] && printf '%s\n' "$rel" | grep -E "$EXCLUDE_RE" >/dev/null; then
       continue
     fi
     [ -f "$src/tree/$rel" ] || return 1

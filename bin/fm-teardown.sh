@@ -831,7 +831,7 @@ TEARDOWN_PROCEVENT_RESTORE_FAILED=4
 # Other return failures must not enter the retry path.
 treehouse_return_is_index_lock_error() {
   local text=$1
-  printf '%s\n' "$text" | grep -Eq "Unable to create ['\"].*index\\.lock['\"]: File exists"
+  printf '%s\n' "$text" | grep -E "Unable to create ['\"].*index\\.lock['\"]: File exists" >/dev/null
 }
 
 # True when the return reported a failed command but produced NO diagnostic for it
@@ -848,7 +848,7 @@ treehouse_return_reported_failure_without_diagnostic() {
   local text=$1 last
   last=$(printf '%s\n' "$text" | sed -e 's/[[:space:]]*$//' -e '/^$/d' | tail -1)
   [ -n "$last" ] || return 1
-  printf '%s\n' "$last" | grep -Eq 'failed to return worktree:.*[^[:space:]]:$'
+  printf '%s\n' "$last" | grep -E 'failed to return worktree:.*[^[:space:]]:$' >/dev/null
 }
 
 # Absolute path to the git index lock for a worktree/repo dir, or empty when it

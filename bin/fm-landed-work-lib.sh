@@ -40,7 +40,7 @@ landed_note_uncertain() {
   # One line per DISTINCT failed check: the same unmatchable commit is retried
   # against every candidate ref, and repeating its line once per ref would read to
   # the operator as several different checks having failed.
-  if printf '%s\n' "$LANDED_UNCERTAIN_REASONS" | grep -qxF "  $1"; then
+  if printf '%s\n' "$LANDED_UNCERTAIN_REASONS" | grep -xF "  $1" >/dev/null; then
     return 0
   fi
   LANDED_UNCERTAIN_REASONS=$(printf '%s\n  %s' "$LANDED_UNCERTAIN_REASONS" "$1")
@@ -177,7 +177,7 @@ unpushed_patches_are_in_ref() {
       landed_note_uncertain "commit $commit carries no comparable patch (a merge or an empty commit), so its content could not be matched"
       return 1
     fi
-    printf '%s\n' "$ref_patch_ids" | grep -qxF "$patch_id" || return 1
+    printf '%s\n' "$ref_patch_ids" | grep -xF "$patch_id" >/dev/null || return 1
   done <<EOF
 $unpushed
 EOF
