@@ -112,7 +112,11 @@ done
 fm_primary_scope_matches "$FM_ROOT" "$STATE" || exit 0
 
 if [ "$TURN_FAILED" -eq 0 ]; then
-  "$SCRIPT_DIR/fm-decision-inbox.sh" guard || exit $?
+  "$SCRIPT_DIR/fm-decision-inbox.sh" guard || {
+    INBOX_STATUS=$?
+    : > "$STATE/.turnend-request-refused"
+    exit "$INBOX_STATUS"
+  }
 fi
 
 # Captain requests come before the payload, every loop guard and every hold: no

@@ -1653,6 +1653,48 @@ test_hook_claude_mode_secondmate_reblocks_like_primary() {
   pass "fm-turnend-guard --claude: secondmate home re-blocks unclaimed and allows auto-arm-claimed stops"
 }
 
+test_hook_inbox_refusal_preserves_supervision_recovery() {
+  local dir out status identity
+  dir=$(make_primary_dir "$TMP_ROOT/hook-inbox-recovery")
+  cp -R "$ROOT/bin/." "$dir/bin/"
+  mkdir -p "$dir/data/lavish/decisions" "$dir/config"
+  printf '## In flight\n- [ ] alpha - Alpha scope (repo: firstmate)\n\n## Queued\n\n## Done\n' > "$dir/data/backlog.md"
+  printf 'project=projects/firstmate\nkind=ship\nmode=no-mistakes\nyolo=off\n' > "$dir/state/alpha.meta"
+  printf 'needs-decision [key=scope]: Should I keep A or B?\n' > "$dir/state/alpha.status"
+  out=$(run_hook "$dir" false); status=$?
+  expect_code 2 "$status" 'a pending question without a card must refuse the first stop'
+  assert_contains "$out" 'MISSING INBOX CARD' 'the first refusal must identify missing inbox coverage'
+  python3 - "$dir/data/lavish/decisions" <<'PY'
+import html
+import json
+from pathlib import Path
+import sys
+
+inbox = Path(sys.argv[1])
+question = {'task': 'alpha', 'key': 'scope', 'id': 'Q1', 'title': 'Keep A or B?', 'context': '<p>A keeps the field. B removes it.</p>',
+            'options': [{'value': 'A', 'label': 'Keep', 'detail': 'Keeps the field', 'recommended': True},
+                        {'value': 'B', 'label': 'Remove', 'detail': 'Removes the field'}], 'answer': ''}
+(inbox / 'inbox.json').write_text(json.dumps({'Firstmate': [question]}))
+meta = html.escape(json.dumps({'project': 'Firstmate', 'question': 'Q1', 'task': 'alpha', 'key': 'scope'}), quote=True)
+body = question['title'] + question['context'] + ''.join(o['value'] + o['label'] + o['detail'] for o in question['options'])
+(inbox / 'inbox.html').write_text(f'<form class="decision" data-meta="{meta}">{body}</form>')
+PY
+  out=$(run_hook "$dir" true); status=$?
+  expect_code 2 "$status" 'an inbox refusal must not use up the supervision refusal after the card is supplied'
+  assert_contains "$out" 'TURN WOULD END BLIND' 'the second refusal must require supervision'
+  out=$(run_hook "$dir" true); status=$?
+  expect_code 0 "$status" 'the supervision refusal must retain its ordinary one-retry bound'
+  [ -z "$out" ] || fail "the bounded supervision retry produced output: $out"
+  identity=$(watcher_identity "$dir" "$$") || fail 'could not identify the live test parent'
+  record_watcher_lock "$dir" "$$" "$identity"
+  touch "$dir/state/.last-watcher-beat"
+  out=$(run_hook "$dir" false); status=$?
+  expect_code 0 "$status" 'live supervision and a rendered card must permit a normal stop'
+  [ -z "$out" ] || fail "the supervised stop produced output: $out"
+  pass 'fm-turnend-guard: inbox refusal preserves supervision recovery and the ordinary retry bound'
+}
+test_hook_inbox_refusal_preserves_supervision_recovery
+
 test_predicate_healthy_no_inflight
 test_predicate_unhealthy_no_beacon
 test_predicate_unhealthy_stale_beacon
