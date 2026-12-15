@@ -64,24 +64,61 @@ def scopes(analysis, payload):
     return result
 
 
+def command_subjects(action):
+    name, args = action['name'], action['args']
+    if name == 'fm-send.sh':
+        return [], args[:1]
+    value_options = {
+        'fm-spawn.sh': {'--harness', '--captain-pick', '--project-pin-override', '--model', '--effort', '--backend', '--mode', '--yolo', '--traceparent'},
+        'fm-brief.sh': {'--mode', '--checks', '--branch'},
+    }
+    if name not in value_options:
+        return [], []
+    positionals = []
+    kind = 'ship'
+    no_projects = False
+    arguments = iter(args)
+    for arg in arguments:
+        option, inline, _ = arg.partition('=')
+        if option in value_options[name]:
+            if not inline:
+                next(arguments, None)
+        elif arg in ('--scout', '--secondmate'):
+            kind = arg[2:]
+        elif name == 'fm-brief.sh' and arg == '--no-projects':
+            no_projects = True
+        elif name == 'fm-brief.sh' and arg == '--herdr-lab':
+            continue
+        elif name == 'fm-spawn.sh' and arg.startswith('--fm-batch-child='):
+            continue
+        elif arg.startswith('-'):
+            raise ValueError(f'Unsupported {name} option: {arg}')
+        else:
+            positionals.append(arg)
+    if kind == 'secondmate':
+        projects = positionals[1:] if name == 'fm-brief.sh' and not no_projects else ['firstmate']
+        return projects, positionals[:1]
+    if name == 'fm-spawn.sh' and positionals and '=' in positionals[0] and '/' not in positionals[0].split('=', 1)[0]:
+        pairs = [arg.split('=', 1) for arg in positionals]
+        return [project for _, project in pairs], [task for task, _ in pairs]
+    return positionals[1:2], positionals[:1]
+
+
 def subjects(actions, state):
     projects = []
     tasks = set()
     metas = metadata(state)
     for action in actions:
-        args = action['args']
-        if action['name'] == 'fm-send.sh' and args:
-            target = args[0]
-            for task, meta in metas.items():
-                if target in (task, 'fm-' + task, meta.get('window'), meta.get('terminal'), meta.get('backend_target')):
-                    projects.append(meta.get('project', ''))
-                    tasks.add(str(state / (task + '.status')))
-        elif action['name'] in ('fm-brief.sh', 'fm-spawn.sh'):
-            projects.extend(args[1:2])
-            projects.extend(arg.split('=', 1)[1] for arg in args if '=' in arg and not arg.startswith('-'))
-            if args and not args[0].startswith('-'):
-                tasks.add(str(state / (args[0].split('=', 1)[0] + '.status')))
-            tasks.update(str(state / (arg.split('=', 1)[0] + '.status')) for arg in args if '=' in arg and not arg.startswith('-'))
+        found, targets = command_subjects(action)
+        projects.extend(found)
+        if action['name'] == 'fm-send.sh':
+            for target in targets:
+                for task, meta in metas.items():
+                    if target in (task, 'fm-' + task, meta.get('window'), meta.get('terminal'), meta.get('backend_target')):
+                        projects.append(meta.get('project', ''))
+                        tasks.add(str(state / (task + '.status')))
+        else:
+            tasks.update(str(state / (task + '.status')) for task in targets)
     if not projects:
         projects = [meta.get('project', '') for meta in metas.values()]
     return projects, tasks

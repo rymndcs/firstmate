@@ -151,8 +151,77 @@ def mixed_batch():
         check(call(inputs={'command': command}, session='batch'), 0, 'complete mixed-batch reads did not release')
     print('ok - R1-3: each mixed-batch subject resolves its fallback before unioning; aliases and firstmate exemption remain')
 
+def documented_subjects():
+    session = 'documented-subjects'
+    paths = [home / f'state/{task}.status' for task in ('alpha', 'beta', 'sm', 'decoy')]
+    saved = {path: path.read_bytes() if path.exists() else None for path in paths}
+    batch = 'bin/fm-spawn.sh alpha=projects/firstmate --scout --captain-pick claude --harness claude'
+    brief = 'bin/fm-brief.sh sm --secondmate --no-projects'
+    spawn = 'bin/fm-spawn.sh sm --secondmate --harness claude'
+    try:
+        for path in paths:
+            path.write_text('working: synthetic subject event\n')
+        check(call(inputs={'command': batch}, session=session), 2, 'unread batch must remain protected')
+        read(files, session=session)
+        failures = []
+        for command in (batch, brief, spawn):
+            result = call(inputs={'command': command}, session=session)
+            if result.returncode != 0 or result.stdout or result.stderr:
+                failures.append((command, result.returncode, result.stdout, result.stderr))
+        assert not failures, ('R5-1: documented batch/secondmate forms treated options as projects', failures)
+        secondmate_home = shlex.quote(str(tmp / 'seeded home'))
+        commands = [
+            'bin/fm-spawn.sh --harness claude alpha=projects/firstmate --scout beta=projects/ai-workspace --captain-pick=claude --project-pin-override decoy=projects/wms',
+            'bin/fm-spawn.sh --model model=chosen alpha projects/firstmate --scout --captain-pick claude/model=chosen --harness=claude --effort=high --backend tmux',
+            "bin/fm-spawn.sh alpha projects/firstmate 'claude --model model=chosen' --scout --captain-pick claude/model=chosen",
+            'bin/fm-spawn.sh alpha projects/firstmate --mode=direct-PR --yolo off --captain-pick claude --harness claude --fm-batch-child=123',
+            'bin/fm-brief.sh --scout alpha firstmate --herdr-lab',
+            'bin/fm-brief.sh --mode direct-PR alpha --checks targeted firstmate --branch decoy=projects/wms',
+            'bin/fm-brief.sh alpha firstmate --mode=direct-PR --checks=targeted --branch=decoy=projects/wms',
+            f'bin/fm-spawn.sh sm {secondmate_home} --secondmate --harness=claude --backend herdr --traceparent 00-0123456789abcdef0123456789abcdef-0123456789abcdef-01',
+            f'bin/fm-spawn.sh sm {secondmate_home} --secondmate',
+            'bin/fm-spawn.sh sm claude --secondmate',
+            f"bin/fm-spawn.sh sm {secondmate_home} 'claude --model model=chosen' --secondmate",
+            'bin/fm-brief.sh sm --secondmate firstmate ai-workspace',
+        ]
+        for command in commands:
+            check(call(inputs={'command': command}, session=session), 0, f'documented subjects did not release: {command}')
+        (home / 'state/decoy.status').write_text('working: an option value is not a task\n')
+        for command in (commands[0], commands[5], batch, spawn):
+            check(call(inputs={'command': command}, session=session), 0, 'an option value or unrelated event became a task subject')
+        for task, command in (('alpha', batch), ('sm', spawn)):
+            (home / f'state/{task}.status').write_text('needs-decision: a newer target event\n')
+            check(call(inputs={'command': command}, session=session), 2, 'a parsed target event did not invalidate receipts')
+            read(files, session=session)
+            check(call(inputs={'command': command}, session=session), 0, 'current target reads did not release')
+        listed = 'bin/fm-brief.sh sm --secondmate firstmate help-center'
+        result = call(inputs={'command': listed}, session=session)
+        check(result, 2, 'a secondmate project list lost its mapped rules')
+        assert str(home / 'data/thanos-rules.md') in result.stderr, result.stderr
+        read([home / 'data/thanos-rules.md'], session=session)
+        check(call(inputs={'command': listed}, session=session), 0, 'complete mapped secondmate reads did not release')
+        for target in ('alpha', 'fm-alpha', 's:fm-alpha'):
+            check(call(inputs={'command': f'bin/fm-send.sh {target} decoy=projects/wms --key Enter'}, session=session), 0, 'send message bytes became subjects')
+        unknown = 'bin/fm-brief.sh sm --secondmate firstmate custom-project'
+        result = call(inputs={'command': unknown}, session=session)
+        check(result, 2, 'an unknown listed project lost conservative fallback')
+        assert all(str(home / f'data/{name}-rules.md') in result.stderr for name in ('wms', 'friday')), result.stderr
+        read([home / f'data/{name}-rules.md' for name in ('wms', 'friday')], session=session)
+        check(call(inputs={'command': unknown}, session=session), 0, 'complete unknown-project reads did not release')
+        print('ok - R5-1: documented single/batch/secondmate/send grammars select only real projects and target events')
+    finally:
+        for path, raw in saved.items():
+            if raw is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.write_bytes(raw)
+
 selected = os.environ['RULES_TEST_CASE']
-assert selected in ('all', 'cross-home', 'mixed-batch'), selected
+assert selected in ('all', 'cross-home', 'mixed-batch', 'documented-subjects'), selected
+if selected in ('all', 'documented-subjects'):
+    documented_subjects()
+if selected == 'documented-subjects':
+    sys.exit(0)
 if selected in ('all', 'cross-home'):
     cross_home()
 if selected == 'cross-home':
