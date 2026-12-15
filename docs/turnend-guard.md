@@ -6,7 +6,7 @@ Primary scope lives in `bin/fm-primary-scope-lib.sh`, shared with the native ses
 Harness hook files adapt each enabled primary harness integration's turn-end mechanism to that shared predicate.
 
 Related PreToolUse guards deny unsafe commands before execution rather than detecting a blind turn end afterward.
-Their separate owners are [`arm-pretool-check.md`](arm-pretool-check.md), [`cd-guard.md`](cd-guard.md), [`subagent-guard.md`](subagent-guard.md), and [`ask-user-guard.md`](ask-user-guard.md).
+Their separate owners are [`arm-pretool-check.md`](arm-pretool-check.md), [`cd-guard.md`](cd-guard.md), [`subagent-guard.md`](subagent-guard.md), [`ask-user-guard.md`](ask-user-guard.md), and [`rules-read-guard.md`](rules-read-guard.md).
 Do not infer this guard's scope, loop safety, or compatibility tradeoffs for those guards.
 
 ## Current invariant
@@ -19,14 +19,15 @@ The guard remains a backstop; [`watcher-continuity.md`](watcher-continuity.md) o
 
 ## Captain request check
 
-After the primary-scope check and before the hook payload, every loop guard, hold and supervision check, the guard runs `bin/fm-request.sh guard`, whose header owns the rule.
+After the primary-scope check, the guard first requires inbox coverage for pending questions and approval waits through `bin/fm-decision-inbox.sh guard`; [rules-read-guard.md](rules-read-guard.md#pending-questions-and-approval-waits) owns that contract and reply-context listing.
+Before the hook payload, every loop guard, hold and supervision check, it then runs `bin/fm-request.sh guard`, whose header owns the request rule.
 It refuses the turn end while a captain message is unclassified or was answered without the open requests in context, on every attempt rather than once per turn, except after a turn the provider failed.
 A request refusal never uses up the turn's supervision refusal.
 A captain hold does not waive it, because classifying a message starts no work.
 An unusable ledger allows the stop with a `CAPTAIN REQUEST TRACKING IS OFF` warning.
 omp skips `session_stop` while any async job runs, including a healthy watcher, so its extension also runs the check on every `agent_end` and starts a follow-up turn on refusal.
 The check never continues a turn the captain interrupts or the provider fails; its messages stay unclassified and the next working turn is refused.
-After a failed turn the omp extension passes `--turn-failed`, which skips only this check, so the supervision check still refuses once.
+After a failed turn the omp extension passes `--turn-failed`, which skips the inbox and request checks, so the supervision check still refuses once.
 Capture and request enforcement run only in the main primary checkout, excluding secondmate homes and child task worktrees; the broader supervision scope below is unchanged.
 Messages are recorded on omp and Claude primaries only; Codex, OpenCode, Pi and Grok primaries record none, though a pending message or missing receipt left by another session still refuses their stop within each host's own continuation limits.
 Answers typed into omp's question dialogs are recorded; answers typed into Claude's question dialogs are not.
@@ -36,7 +37,7 @@ Claude Code overrides a Stop hook after 8 consecutive refusals and shows hook co
 
 ## Shared predicate
 
-The guard first calls the shared primary scope, then the main-primary request check above, then the supervision predicate.
+The guard first calls the shared primary scope, then the inbox and main-primary request checks above, then the supervision predicate.
 A secondmate home runs its own primary Firstmate session, so a genuine `.fm-secondmate-home` marker includes it whether the home is a linked worktree or plain clone.
 The marker must be a regular non-symlink file whose whitespace-stripped first line is a non-empty identifier containing only letters, digits, dots, underscores, and dashes.
 An unmarked checkout or invalid marker falls through to the git-dir check.

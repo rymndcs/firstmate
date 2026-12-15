@@ -372,7 +372,8 @@ def main(command, *args):
     elif command == 'inject':
         if len(args) != 1:
             raise Refused('inject needs a delivery id')
-        parts = [requests_text(open_requests(ledger, record=True)), messages_text(ledger)]
+        decisions = subprocess.run([str(BIN / 'fm-decision-inbox.sh'), 'context'], capture_output=True, text=True)
+        parts = [requests_text(open_requests(ledger, record=True)), messages_text(ledger), decisions.stdout, decisions.stderr]
         print('\n'.join([args[0], *filter(None, parts)]) if any(parts) else args[0] + '\nNo open captain requests.')
     elif command == 'delivered':
         if len(args) != 1:

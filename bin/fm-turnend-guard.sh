@@ -61,10 +61,9 @@
 #      hard 8-consecutive-block override - then allow one loud attended
 #      fail-open only for an already verified failure episode.
 #
-# --turn-failed says the provider failed the turn that is ending. It skips only
-# the captain request check, which has no once-per-turn limit and would call a
-# failing provider forever. The message stays unclassified, so the next working
-# turn is refused.
+# --turn-failed says the provider failed the turn that is ending. It skips the
+# inbox and request checks, whose repeated refusals would call a failing provider
+# forever. Pending messages and waits remain for the next working turn.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -111,6 +110,10 @@ done
 # checkout has the two equal. Child worktrees never carry the gitignored marker,
 # so this exempts them while guarding every real secondmate home.
 fm_primary_scope_matches "$FM_ROOT" "$STATE" || exit 0
+
+if [ "$TURN_FAILED" -eq 0 ]; then
+  "$SCRIPT_DIR/fm-decision-inbox.sh" guard || exit $?
+fi
 
 # Captain requests come before the payload, every loop guard and every hold: no
 # working turn ends while a captain message is unclassified (bin/fm-request.sh

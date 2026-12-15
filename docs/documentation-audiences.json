@@ -403,6 +403,10 @@
     {
       "path": "docs/process-kill-guard.md",
       "audience": "maintainer-architecture"
+    },
+    {
+      "path": "docs/rules-read-guard.md",
+      "audience": "maintainer-architecture"
     }
   ]
 }

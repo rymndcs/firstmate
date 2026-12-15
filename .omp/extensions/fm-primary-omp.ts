@@ -528,7 +528,8 @@ function registerRequestTracking(pi: ExtensionAPI) {
     if (event.willContinue && !event.awaitingAsyncWork) return;
     const last = event.messages.findLast(message => message.role === "assistant");
     if (!last || last.stopReason === "aborted" || last.stopReason === "error" || ctx.hasPendingMessages()) return;
-    const result = await request(ctx, ["guard"]);
+    const requests = await request(ctx, ["guard"]);
+    const result = requests.code === 2 ? requests : await run("fm-decision-inbox.sh", ["guard"], null);
     if (result.code !== 2) return;
     // Marked as operational so away mode never takes it for the captain's return.
     const refusal = await run("fm-operational-input.sh", ["encode", "turn-end-guard"], result.stderr.trim());
@@ -537,8 +538,29 @@ function registerRequestTracking(pi: ExtensionAPI) {
   });
 }
 
+function registerRulesRead(pi: ExtensionAPI) {
+  const hook = (ctx: ExtensionContext, payload: Record<string, unknown>) => run("fm-rules-read-pretool-check.sh", ["--claude"], JSON.stringify({
+    session_id: ctx.sessionManager?.getSessionId?.(), cwd: ctx.cwd || fmHome, ...payload,
+  }));
+  pi.on("before_agent_start", async (event, ctx) => {
+    if (!isMainAgent(ctx) || event.reason === "revive") return;
+    await hook(ctx, { hook_event_name: "UserPromptSubmit" });
+  });
+  pi.on("tool_call", async (event, ctx) => {
+    if (!isMainAgent(ctx)) return;
+    const result = await hook(ctx, { hook_event_name: "PreToolUse", tool_name: event.toolName, tool_input: event.input, tool_use_id: event.toolCallId });
+    if (result.code === 2) return { block: true, reason: result.stderr.trim() };
+  });
+  pi.on("tool_result", async (event, ctx) => {
+    if (!isMainAgent(ctx)) return;
+    await hook(ctx, { hook_event_name: "PostToolUse", tool_name: event.toolName, tool_input: event.input, tool_use_id: event.toolCallId,
+      tool_response: { content: event.content, isError: event.isError } });
+  });
+}
+
 export default function (pi: ExtensionAPI) {
   registerRequestTracking(pi);
+  registerRulesRead(pi);
   const reset = registerWatchReset(pi, root, fmHome, state);
   pi.on("session_start", (_event, ctx) => {
     // omp rebinds extensions into every subagent session; only the main agent
