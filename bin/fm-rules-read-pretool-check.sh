@@ -21,5 +21,6 @@ case "${1:-}" in
   --claude|'') ;;
   *) echo 'usage: fm-rules-read-pretool-check.sh [--claude]' >&2; exit 2 ;;
 esac
+export FM_RULES_INHERITED_STATE="${FM_STATE_OVERRIDE:-}"
 export FM_HOME FM_STATE_OVERRIDE="$STATE"
 exec python3 -I "$SCRIPT_DIR/fm-rules-read-guard.py" "$@"

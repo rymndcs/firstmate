@@ -86,7 +86,7 @@ last_status_line() {
 status_is_terminal_verb() {
   local line=$1 verb
   [ -n "$line" ] || return 1
-  verb=$(status_line_verb "$line")
+  status_line_verb "$line" verb
   case "$verb" in
     done|needs-decision|blocked|failed) return 0 ;;
     *) return 1 ;;
@@ -102,7 +102,7 @@ status_is_captain_relevant() {
   local line=$1 verb
   [ -n "$line" ] || return 1
   status_is_paused "$line" && return 1
-  verb=$(status_line_verb "$line")
+  status_line_verb "$line" verb
   case "$verb" in
     working|resolved|captain-held|"${FM_CLASSIFY_PAUSED_VERB:-$FM_CLASSIFY_PAUSED_VERB_DEFAULT}")
       return 1
@@ -123,7 +123,7 @@ status_is_captain_relevant() {
 status_is_paused() {  # <status-line>
   local line=$1 verb
   [ -n "$line" ] || return 1
-  verb=$(status_line_verb "$line")
+  status_line_verb "$line" verb
   [ "$verb" = "${FM_CLASSIFY_PAUSED_VERB:-$FM_CLASSIFY_PAUSED_VERB_DEFAULT}" ]
 }
 
@@ -136,7 +136,7 @@ status_is_paused_or_captain_held() {  # <status-line>
   local line=$1 verb
   status_is_paused "$line" && return 0
   [ -n "$line" ] || return 1
-  verb=$(status_line_verb "$line")
+  status_line_verb "$line" verb
   [ "$verb" = "${FM_CLASSIFY_CAPTAIN_HELD_VERB:-$FM_CLASSIFY_CAPTAIN_HELD_VERB_DEFAULT}" ]
 }
 
@@ -159,36 +159,37 @@ status_is_paused_or_captain_held() {  # <status-line>
 # one-open-decision-per-task behavior (a bare "resolved:" closes "default").
 # The three parsers are pure reads of a single line; the verb parser strips any
 # key token before the colon so the leading word is recovered cleanly.
-status_line_verb() {  # <status-line> -> leading verb word
+_fm_status_output() {  # <value> [output-variable]
+  if [ -n "${2:-}" ]; then printf -v "$2" '%s' "$1"; else printf '%s' "$1"; fi
+}
+status_line_verb() {  # <status-line> [output-variable] -> leading verb word
   local v=${1%%:*}
   v=${v%%\[key=*}
   v=${v#"${v%%[![:space:]]*}"}
   v=${v%"${v##*[![:space:]]}"}
-  printf '%s' "$v"
+  _fm_status_output "$v" "${2:-}"
 }
-status_line_note() {  # <status-line> -> text after the first colon, trimmed
+status_line_note() {  # <status-line> [output-variable] -> text after the colon
+  local n=$1
   case "$1" in
-    *:*) local n=${1#*:}; printf '%s' "${n#"${n%%[![:space:]]*}"}" ;;
-    *) printf '%s' "$1" ;;
+    *:*) n=${1#*:}; n=${n#"${n%%[![:space:]]*}"} ;;
   esac
+  _fm_status_output "$n" "${2:-}"
 }
-_fm_decision_key() {  # <status-line> -> key slug, or "default" when no token
-  local prefix=${1%%:*} k
+_fm_decision_key() {  # <status-line> [output-variable]
+  local prefix=${1%%:*} k=default
   case "$prefix" in
     *\[key=*\]*)
       k=${prefix#*\[key=}
       k=${k%%\]*}
-      case "$k" in
-        ''|*[!A-Za-z0-9._-]*) return 1 ;;
-        *) printf '%s' "$k" ;;
-      esac
+      case "$k" in ''|*[!A-Za-z0-9._-]*) return 1 ;; esac
       ;;
-    *) printf 'default' ;;
   esac
+  _fm_status_output "$k" "${2:-}"
 }
 # Drop the record for <key> from a newline-terminated "<key>\t<verb>\t<note>" set.
 # Portable (no associative arrays) so the fold runs on bash 3.2 as well as 4+.
-_fm_decision_drop() {  # <open-set> <key>
+_fm_decision_drop() {  # <open-set> <key> [output-variable]
   local set=$1 key=$2 line out=''
   while IFS= read -r line; do
     [ -n "$line" ] || continue
@@ -199,7 +200,11 @@ _fm_decision_drop() {  # <open-set> <key>
   done <<EOF
 $set
 EOF
-  printf '%s' "$out"
+  if [ -n "${3:-}" ]; then
+    _fm_status_output "${out%$'\n'}" "$3"
+  else
+    printf '%s' "$out"
+  fi
 }
 # Fold the WHOLE status stream into the set of decisions still open. Prints one
 # TAB-separated "<key>\t<verb>\t<summary>" line per still-open decision, in
@@ -215,17 +220,17 @@ status_open_decisions() {  # <status-file>
   while IFS= read -r line || [ -n "$line" ]; do
     stripped=${line//[[:space:]]/}
     [ -n "$stripped" ] || continue
-    verb=$(status_line_verb "$line")
-    key=$(_fm_decision_key "$line") || continue
+    status_line_verb "$line" verb
+    _fm_decision_key "$line" key || continue
     case "$verb" in
       needs-decision|blocked)
-        note=$(status_line_note "$line")
-        open=$(_fm_decision_drop "$open" "$key")
+        status_line_note "$line" note
+        _fm_decision_drop "$open" "$key" open
         [ -n "$open" ] && open="${open}"$'\n'
         open="${open}${key}"$'\t'"${verb}"$'\t'"${note}"$'\n'
         ;;
       "$resolve"|"$held")
-        open=$(_fm_decision_drop "$open" "$key")
+        _fm_decision_drop "$open" "$key" open
         [ -n "$open" ] && open="${open}"$'\n'
         ;;
     esac
@@ -233,24 +238,28 @@ status_open_decisions() {  # <status-file>
   printf '%s' "$open"
 }
 
-status_line_state() {  # <status-line>
-  if status_is_paused "$1"; then printf 'paused'; return; fi
-  case "$(status_line_verb "$1")" in
-    working) printf 'working' ;;
-    needs-decision) printf 'parked' ;;
-    blocked) printf 'blocked' ;;
-    done) printf 'done' ;;
-    failed) printf 'failed' ;;
-    *) printf 'unknown' ;;
+status_line_state() {  # <status-line> [output-variable]
+  local verb state_value
+  status_line_verb "$1" verb
+  case "$verb" in
+    "${FM_CLASSIFY_PAUSED_VERB:-$FM_CLASSIFY_PAUSED_VERB_DEFAULT}") state_value=paused ;;
+    working) state_value=working ;;
+    needs-decision) state_value=parked ;;
+    blocked) state_value=blocked ;;
+    done) state_value='done' ;;
+    failed) state_value=failed ;;
+    *) state_value=unknown ;;
   esac
+  _fm_status_output "$state_value" "${2:-}"
 }
 
 # 0 when a state-bearing event follows byte <offset>; bookkeeping such as
 # resolved: never counts as a new state.
 status_state_since() {  # <status-file> <byte-offset>
-  local f=$1 off=$2 line
+  local f=$1 off=$2 line line_state
   while IFS= read -r line || [ -n "$line" ]; do
-    [ "$(status_line_state "$line")" = unknown ] || return 0
+    status_line_state "$line" line_state
+    [ "$line_state" = unknown ] || return 0
   done < <(tail -c +"$((off + 1))" "$f" 2>/dev/null)
   return 1
 }
@@ -258,10 +267,11 @@ status_state_since() {  # <status-file> <byte-offset>
 # Last state-bearing event, excluding bookkeeping. A decision event counts only
 # while its key remains open under status_open_decisions's authoritative fold.
 status_effective_line() {  # <status-file>
-  local f=$1 line candidate='' verb key open
+  local f=$1 line candidate='' verb key open line_state
   [ -f "$f" ] || return 0
   while IFS= read -r line || [ -n "$line" ]; do
-    [ "$(status_line_state "$line")" = unknown ] || candidate=$line
+    status_line_state "$line" line_state
+    [ "$line_state" = unknown ] || candidate=$line
   done < "$f"
   verb=$(status_line_verb "$candidate")
   case "$verb" in
@@ -290,13 +300,13 @@ status_decision_openings() {  # <status-file>
   while IFS= read -r line || [ -n "$line" ]; do
     stripped=${line//[[:space:]]/}
     [ -n "$stripped" ] || continue
-    verb=$(status_line_verb "$line")
+    status_line_verb "$line" verb
     case "$verb" in
       needs-decision|blocked) ;;
       *) continue ;;
     esac
-    key=$(_fm_decision_key "$line") || continue
-    note=$(status_line_note "$line")
+    _fm_decision_key "$line" key || continue
+    status_line_note "$line" note
     printf '%s\t%s\t%s\n' "$key" "$verb" "$note"
   done < "$f"
 }
@@ -318,17 +328,17 @@ _fm_status_open_activities_stream() {
   while IFS= read -r line || [ -n "$line" ]; do
     stripped=${line//[[:space:]]/}
     [ -n "$stripped" ] || continue
-    verb=$(status_line_verb "$line")
-    key=$(_fm_decision_key "$line") || continue
+    status_line_verb "$line" verb
+    _fm_decision_key "$line" key || continue
     case "$verb" in
       working|"$pause")
-        note=$(status_line_note "$line")
-        open=$(_fm_decision_drop "$open" "$key")
+        status_line_note "$line" note
+        _fm_decision_drop "$open" "$key" open
         [ -n "$open" ] && open="${open}"$'\n'
         open="${open}${key}"$'\t'"${verb}"$'\t'"${note}"$'\n'
         ;;
       done|failed|needs-decision|blocked|"$resolve"|"$held")
-        open=$(_fm_decision_drop "$open" "$key")
+        _fm_decision_drop "$open" "$key" open
         [ -n "$open" ] && open="${open}"$'\n'
         ;;
     esac

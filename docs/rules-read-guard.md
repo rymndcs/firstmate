@@ -13,13 +13,15 @@ The invocation walker is shared with the ask-user command policy; inspecting a s
 Script help remains available, but sending a worker the literal message `--help` is still a send.
 
 Applicable files are the operational home's `data/captain.md`, `data/learnings.md`, and `CLAUDE.local.md`, every current `~/.claude/rules/always/*.md`, and the project rule paths in `13-project-rules.md`.
-Worker selectors resolve through recorded metadata; brief and spawn arguments identify their projects, including batch pairs.
+Worker selectors resolve through recorded metadata in the command's effective home, state and data directories; brief and spawn arguments identify their projects, including batch pairs.
+Literal command-local routing assignments are carried through the shared wrapper parser; routing that cannot be attributed is refused with a direct-command remedy.
 An unattributed question uses the active project set.
-An unknown non-firstmate project conservatively requires all mapped project files.
+Each unknown non-firstmate project conservatively requires all mapped project files before a batch's rule sets are combined.
 The files remain private and are never copied into the task repository.
 
 A delivered prompt starts a fresh read generation.
 Each read candidate also carries the worker-event signatures observed before execution.
+The existing session record retains observed state directories, and event identities include their full path so equal task names in different homes remain distinct.
 A protected action compares the receipts against its target tasks, or against the full observed set when it has no attributable target.
 Progress from a different worker does not invalidate a targeted send.
 A new generation discards pending reads, so a read finishing after a later prompt cannot satisfy that prompt.
@@ -43,6 +45,7 @@ A failed or truncated read cannot release the action.
 `bin/fm-decision-inbox.sh` is the shared read-only projection for reply context and inbox coverage.
 Its executable header owns commands, paths and identity details.
 It consumes the canonical fleet snapshot rather than maintaining a second work database.
+The shared status fold parses retained history in the current shell, retaining whole-stream semantics without a parser subprocess for each line.
 Open worker decisions preserve their keyed identity, and actionable durable holds preserve their originating task and decision key.
 A completed ship with yolo off or absent and a recorded PR or a ready local branch is represented by the `merge-go` key until its backlog record is Done.
 If the worker directory is gone and current state is unknown, a durable done event retains that approval wait.
@@ -62,7 +65,7 @@ omp also performs the check at `agent_end`, because a live asynchronous watcher 
 
 The reply-context entry points include every pending wait, including missing-card waits, with complete card options and recommendations when available.
 The context instructs firstmate to restate every unanswered question and approval wait on each reply to the user.
-Claude and omp use the existing `fm-request.sh` injection path; the other primary integrations inject the same projection through their native prompt hook.
+Claude and omp use the existing `fm-request.sh` injection path, including decision-only context on operational inputs and marked secondmate replies without capturing those inputs as human requests; the other primary integrations inject the same projection through their native prompt hook.
 This supplies context and blocks missing inbox coverage; it cannot prevent plain prose from being emitted before a stop hook runs or prove that the final reply repeated every option.
 
 ## Primary integrations

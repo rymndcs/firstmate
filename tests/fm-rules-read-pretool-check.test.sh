@@ -5,13 +5,15 @@ set -eu
 TASK_TMP=$(fm_test_tmproot fm-rules-read)
 FM_TEST_CLEANUP_DIRS+=("$TASK_TMP")
 trap fm_test_cleanup EXIT
-export RULES_TEST_ROOT="$ROOT" RULES_TEST_TMP="$TASK_TMP"
+export RULES_TEST_ROOT="$ROOT" RULES_TEST_TMP="$TASK_TMP" RULES_TEST_CASE="${1:-all}"
 python3 - <<'PY'
 import json
 import os
 from pathlib import Path
 import subprocess
 import shutil
+import sys
+import shlex
 
 root, tmp = map(Path, (os.environ['RULES_TEST_ROOT'], os.environ['RULES_TEST_TMP']))
 home = tmp / 'primary'
@@ -66,6 +68,99 @@ def read(paths, session='one', partial=False, failed=False, mutate=None, range_a
         mutate()
     response = {'stdout': text[:-5] if partial else text, 'stderr': '', 'interrupted': failed}
     call(tool, inputs, 'PostToolUse', response, session=session, tool_use_id=identity)
+
+def cross_home():
+    global env
+    saved_env = env
+    saved_meta = (home / 'state/alpha.meta').read_bytes()
+    saved_captain = (home / 'data/captain.md').read_bytes()
+    env = {key: value for key, value in env.items() if key not in ('FM_ROOT_OVERRIDE', 'FM_STATE_OVERRIDE', 'FM_DATA_OVERRIDE')}
+    target = tmp / 'secondmate'
+    (target / 'state').mkdir(parents=True)
+    (target / 'data').mkdir()
+    for name in ('data/captain.md', 'data/learnings.md', 'CLAUDE.local.md'):
+        (target / name).write_text('secondmate ' + name + '\n')
+    (home / 'state/alpha.meta').write_text('project=firstmate\n')
+    (target / 'state/alpha.meta').write_text('project=projects/thanos\nwindow=s:fm-alpha\n')
+    (target / 'state/alpha.status').write_text('needs-decision [key=scope]: target scope\n')
+    try:
+        commands = [f'FM_HOME={shlex.quote(str(target))} bin/fm-send.sh alpha continue',
+                    f'env FM_HOME={shlex.quote(str(target))} bin/fm-send.sh fm-alpha continue',
+                    f'command env FM_HOME={shlex.quote(str(target))} bin/fm-send.sh s:fm-alpha continue',
+                    f'exec env FM_HOME={shlex.quote(str(target))} bin/fm-send.sh alpha continue',
+                    f'timeout 2 env FM_HOME={shlex.quote(str(target))} bin/fm-send.sh alpha continue',
+                    f'timeout --signal=TERM 2 env FM_HOME={shlex.quote(str(target))} bin/fm-send.sh alpha continue',
+                    f'exec -a FM_HOME=/ignored env FM_HOME={shlex.quote(str(target))} bin/fm-send.sh alpha continue']
+        read(files, session='route')
+        denied = call(inputs={'command': commands[0]}, session='route')
+        check(denied, 2, 'R1-2: primary-only receipts authorized the target-home send')
+        assert str(home / 'data/thanos-rules.md') in denied.stderr, denied.stderr
+        assert str(target / 'data/captain.md') in denied.stderr, denied.stderr
+        required = files + [target / name for name in ('data/captain.md', 'data/learnings.md', 'CLAUDE.local.md')] + [home / 'data/thanos-rules.md']
+        read(required, session='route')
+        (home / 'data/captain.md').write_text('Unrelated outer rules changed after target reads\n')
+        for command in commands:
+            check(call(inputs={'command': command}, session='route'), 0, 'literal wrapper route did not release')
+        (home / 'data/captain.md').write_bytes(saved_captain)
+        (home / 'state/alpha.status').write_text('working: unrelated outer task changed\n')
+        check(call(inputs={'command': commands[0]}, session='route'), 0, 'same-named outer task invalidated target receipts')
+        (target / 'state/alpha.status').write_text('needs-decision [key=scope]: changed target event\n')
+        check(call(inputs={'command': commands[0]}, session='route'), 2, 'target event did not invalidate receipts')
+        read(required, session='route')
+        check(call(inputs={'command': commands[0]}, session='route'), 0, 'target reread did not release')
+        (target / 'state/alpha.status').unlink()
+        check(call(inputs={'command': commands[0]}, session='route'), 2, 'deleted target event did not invalidate receipts')
+        for command in ('FM_HOME="$OTHER_HOME" bin/fm-send.sh alpha continue',
+                        f'bash -c {shlex.quote(commands[0])}',
+                        'env -u FM_HOME bin/fm-send.sh alpha continue',
+                        f'env -i FM_HOME={shlex.quote(str(target))} bin/fm-send.sh alpha continue',
+                        f'({commands[0]})',
+                        f'env -S {shlex.quote(commands[0])}'):
+            check(call(inputs={'command': command}, session='route'), 2, 'unresolved routing authorized a send')
+        env['FM_STATE_OVERRIDE'] = str(home / 'state')
+        env['FM_DATA_OVERRIDE'] = str(home / 'data')
+        empty = f'FM_HOME={shlex.quote(str(target))} FM_STATE_OVERRIDE= FM_DATA_OVERRIDE= bin/fm-send.sh alpha continue'
+        check(call(inputs={'command': empty}, session='route'), 2, 'empty overrides reused inherited outer paths')
+        read(required, session='route')
+        check(call(inputs={'command': empty}, session='route'), 0, 'empty overrides did not use target defaults')
+        overrides = f'FM_HOME={shlex.quote(str(target))} FM_STATE_OVERRIDE={shlex.quote(str(home / "state"))} FM_DATA_OVERRIDE={shlex.quote(str(home / "data"))} bin/fm-send.sh alpha continue'
+        read(required, session='override')
+        check(call(inputs={'command': overrides}, session='override'), 0, 'explicit state/data routing was ignored')
+        print('ok - R1-2: cross-home sends require target rules and current target events through literal wrappers; ambiguous routing refuses')
+    finally:
+        env = saved_env
+        (home / 'data/captain.md').write_bytes(saved_captain)
+        (home / 'state/alpha.meta').write_bytes(saved_meta)
+        (home / 'state/alpha.status').write_text('needs-decision [key=scope]: Which scope?\n')
+
+def mixed_batch():
+    commands = ['bin/fm-spawn.sh alpha=projects/thanos beta=projects/custom-project --scout --captain-pick claude --harness claude',
+                'bin/fm-spawn.sh beta=projects/custom-project alpha=projects/thanos --scout --captain-pick claude --harness claude']
+    required = files + [home / 'data/thanos-rules.md']
+    read(required, session='batch')
+    result = call(inputs={'command': commands[0]}, session='batch')
+    check(result, 2, 'R1-3: known project suppressed unknown-project fallback')
+    assert all(str(home / f'data/{name}-rules.md') in result.stderr for name in ('wms', 'friday')), result.stderr
+    for command in commands[1:] + ['bin/fm-spawn.sh beta=projects/custom-project --scout --captain-pick claude --harness claude']:
+        check(call(inputs={'command': command}, session='batch'), 2, 'unknown project lost conservative rules')
+    for command in ('bin/fm-spawn.sh alpha=projects/thanos beta=projects/firstmate --scout --captain-pick claude --harness claude',
+                    'bin/fm-spawn.sh alpha=projects/thanos beta=projects/help-center --scout --captain-pick claude --harness claude'):
+        check(call(inputs={'command': command}, session='batch'), 0, 'firstmate exemption or mapped aliases changed')
+    read([home / f'data/{name}-rules.md' for name in ('wms', 'friday')], session='batch')
+    for command in commands:
+        check(call(inputs={'command': command}, session='batch'), 0, 'complete mixed-batch reads did not release')
+    print('ok - R1-3: each mixed-batch subject resolves its fallback before unioning; aliases and firstmate exemption remain')
+
+selected = os.environ['RULES_TEST_CASE']
+assert selected in ('all', 'cross-home', 'mixed-batch'), selected
+if selected in ('all', 'cross-home'):
+    cross_home()
+if selected == 'cross-home':
+    sys.exit(0)
+if selected in ('all', 'mixed-batch'):
+    mixed_batch()
+if selected == 'mixed-batch':
+    sys.exit(0)
 
 assert guard.is_file(), 'the blocking rules-read guard is missing'
 protected = ['bin/fm-send.sh alpha ok', 'bin/fm-brief.sh beta thanos --scout', 'bin/fm-spawn.sh beta projects/thanos --scout']

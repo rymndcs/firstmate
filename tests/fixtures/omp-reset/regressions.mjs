@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync, watch } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync, watch } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 const home = process.env.FM_HOME;
 const scenario = process.argv[2];
@@ -313,6 +313,27 @@ if (scenario === 'blank-editor') {
     assert.equal(continuation.status, 0, 'unavailable context must replace inherited high usage and permit real arm');
     assert.match(continuation.stdout, /heartbeat: fixture/);
     admitHeartbeat();
+  }
+  if (scenario === 'context-missing-ctx') {
+    for (const file of ['fm-rules-read-pretool-check.sh', 'fm-primary-scope-lib.sh', 'fm-rules-read-guard.py',
+      'fm-rules-read-command-policy.mjs', 'fm-arm-command-policy.mjs', 'fm-ask-user-command-policy.mjs']) {
+      copyFileSync(`${process.env.FM_RESET_SOURCE_ROOT}/bin/${file}`, `${home}/bin/${file}`);
+    }
+    writeFileSync(`${home}/AGENTS.md`, '# Fixture primary\n');
+    writeFileSync(`${home}/.fm-secondmate-home`, 'fixture-primary\n');
+    for (const missing of [undefined, null, {}, {sessionManager:{}}]) {
+      for (const event of [
+        {toolName:'ask', input:{questions:[{question:'Which scope?'}]}},
+        {toolName:'bash', input:{command:'bin/fm-send.sh alpha continue'}},
+      ]) {
+        const results = [];
+        for (const handler of handlers.get('tool_call') ?? []) results.push(await handler(event, missing));
+        const blocked = results.find(result => result?.block);
+        assert.ok(blocked, 'missing session identity must still block protected calls');
+        assert.match(blocked.reason, /\[rules-read\].*No session identity is available/,
+          'the actual receipt owner must refuse missing identity without an invented session');
+      }
+    }
   }
 } else if (scenario === 'context-rearm-fresh') {
   await arm();

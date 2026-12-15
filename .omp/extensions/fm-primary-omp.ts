@@ -540,7 +540,7 @@ function registerRequestTracking(pi: ExtensionAPI) {
 
 function registerRulesRead(pi: ExtensionAPI) {
   const hook = (ctx: ExtensionContext, payload: Record<string, unknown>) => run("fm-rules-read-pretool-check.sh", ["--claude"], JSON.stringify({
-    session_id: ctx.sessionManager?.getSessionId?.(), cwd: ctx.cwd || fmHome, ...payload,
+    session_id: ctx?.sessionManager?.getSessionId?.(), cwd: ctx?.cwd || fmHome, ...payload,
   }));
   pi.on("before_agent_start", async (event, ctx) => {
     if (!isMainAgent(ctx) || event.reason === "revive") return;

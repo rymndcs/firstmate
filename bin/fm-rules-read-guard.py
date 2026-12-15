@@ -14,7 +14,6 @@ import tempfile
 BIN = Path(__file__).parent
 ACTIVE_HOME = Path(os.environ['FM_HOME'])
 STATE = Path(os.environ['FM_STATE_OVERRIDE'])
-DATA = Path(os.environ.get('FM_DATA_OVERRIDE', ACTIVE_HOME / 'data'))
 ALWAYS = Path(os.environ.get('FM_RULES_ALWAYS_OVERRIDE', Path.home() / '.claude/rules/always'))
 
 
@@ -43,50 +42,72 @@ def project_rules():
     return rows
 
 
-def metadata():
+def metadata(state):
     records = {}
-    for path in STATE.glob('*.meta'):
+    for path in state.glob('*.meta'):
         records[path.stem] = dict(line.split('=', 1) for line in path.read_text().splitlines() if '=' in line)
     return records
 
 
-def subjects(analysis):
+def scopes(analysis, payload):
+    cwd = Path(payload.get('cwd') or ACTIVE_HOME)
+    result = []
+    for action in analysis['actions'] or [{}]:
+        environment = action.get('environment', {})
+        def resolved(value):
+            path = Path(value)
+            return path.absolute() if path.is_absolute() else (cwd / path).absolute()
+        home = resolved(environment.get('FM_HOME') or str(ACTIVE_HOME))
+        state = resolved(environment.get('FM_STATE_OVERRIDE', os.environ.get('FM_RULES_INHERITED_STATE')) or str(home / 'state'))
+        data = resolved(environment.get('FM_DATA_OVERRIDE', os.environ.get('FM_DATA_OVERRIDE')) or str(home / 'data'))
+        result.append((home, state, data, action))
+    return result
+
+
+def subjects(actions, state):
     projects = []
     tasks = set()
-    metas = metadata()
-    for action in analysis['actions']:
+    metas = metadata(state)
+    for action in actions:
         args = action['args']
         if action['name'] == 'fm-send.sh' and args:
             target = args[0]
             for task, meta in metas.items():
                 if target in (task, 'fm-' + task, meta.get('window'), meta.get('terminal'), meta.get('backend_target')):
                     projects.append(meta.get('project', ''))
-                    tasks.add(task + '.status')
+                    tasks.add(str(state / (task + '.status')))
         elif action['name'] in ('fm-brief.sh', 'fm-spawn.sh'):
             projects.extend(args[1:2])
             projects.extend(arg.split('=', 1)[1] for arg in args if '=' in arg and not arg.startswith('-'))
             if args and not args[0].startswith('-'):
-                tasks.add(args[0].split('=', 1)[0] + '.status')
-            tasks.update(arg.split('=', 1)[0] + '.status' for arg in args if '=' in arg and not arg.startswith('-'))
+                tasks.add(str(state / (args[0].split('=', 1)[0] + '.status')))
+            tasks.update(str(state / (arg.split('=', 1)[0] + '.status')) for arg in args if '=' in arg and not arg.startswith('-'))
     if not projects:
         projects = [meta.get('project', '') for meta in metas.values()]
     return projects, tasks
 
 
-def applicable(analysis):
-    paths = [DATA / 'captain.md', DATA / 'learnings.md', ACTIVE_HOME / 'CLAUDE.local.md', *sorted(ALWAYS.glob('*.md'))]
-    paths.append(ALWAYS / '13-project-rules.md')
-    projects, tasks = subjects(analysis)
+def applicable(action_scopes):
+    paths = [*sorted(ALWAYS.glob('*.md')), ALWAYS / '13-project-rules.md']
+    tasks = set()
     selected = set()
+    projects = []
+    for home, state, data, action in action_scopes:
+        paths.extend([data / 'captain.md', data / 'learnings.md', home / 'CLAUDE.local.md'])
+        found, targets = subjects([action] if action else [], state)
+        projects.extend(found)
+        tasks.update(targets)
+    rules = project_rules()
     for project in projects:
-        for label, path in project_rules():
-            name = Path(project).name.lower()
+        matched = set()
+        name = Path(project).name.lower()
+        for label, path in rules:
             aliases = set(re.findall(r'[a-z0-9_-]+', label))
             if name and (name in aliases or ('wms' in label and name.startswith('racingr-'))):
-                selected.add(path)
-    if not selected and any(projects):
-        if not all(Path(p).name in ('ai-workspace', 'firstmate') for p in projects):
-            selected.update(path for _, path in project_rules())
+                matched.add(path)
+        if not matched and project and name not in ('ai-workspace', 'firstmate'):
+            matched.update(path for _, path in rules)
+        selected.update(matched)
     paths.extend(sorted(selected))
     return list(dict.fromkeys(path.absolute() for path in paths)), tasks
 
@@ -196,10 +217,13 @@ def run(payload, analysis):
             record = json.loads(path.read_text()) if path.exists() else {}
         except (ValueError, OSError):
             record = {}
-        statuses = {p.name: digest(p.read_bytes()) for p in sorted(STATE.glob('*.status'))}
         phase = payload.get('hook_event_name', payload.get('hookEventName', 'PreToolUse'))
         if not record or phase == 'UserPromptSubmit':
             record = {'generation': record.get('generation', 0) + 1, 'reads': {}, 'pending': {}}
+        action_scopes = scopes(analysis, payload)
+        state_roots = set(record.get('state_roots', [])) | {str(STATE)} | {str(scope[1]) for scope in action_scopes}
+        record['state_roots'] = sorted(state_roots)
+        statuses = {str(p): digest(p.read_bytes()) for root in sorted(state_roots) for p in sorted(Path(root).glob('*.status'))}
         identity = payload.get('tool_use_id', payload.get('toolUseId', payload.get('toolCallId', '')))
         if phase == 'PreToolUse' and identity:
             candidate = candidates(analysis, payload)
@@ -223,7 +247,9 @@ def run(payload, analysis):
         if phase != 'PreToolUse' or not analysis['protected']:
             return 0
         missing = []
-        files, tasks = applicable(analysis)
+        if analysis.get('routingError'):
+            return deny('The protected command routing cannot be resolved. Use literal home/state/data assignments with a direct command or a supported wrapper, then read its rules in full.')
+        files, tasks = applicable(action_scopes)
         for file in files:
             try:
                 current = signature(file)

@@ -5,7 +5,7 @@ set -eu
 TASK_TMP=$(fm_test_tmproot fm-decision-inbox)
 FM_TEST_CLEANUP_DIRS+=("$TASK_TMP")
 trap fm_test_cleanup EXIT
-export INBOX_TEST_ROOT="$ROOT" INBOX_TEST_TMP="$TASK_TMP"
+export INBOX_TEST_ROOT="$ROOT" INBOX_TEST_TMP="$TASK_TMP" INBOX_TEST_CASE="${1:-all}"
 python3 - <<'PY'
 import html
 import json
@@ -13,6 +13,8 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
+import time
 
 root, tmp = map(Path, (os.environ['INBOX_TEST_ROOT'], os.environ['INBOX_TEST_TMP']))
 home = tmp / 'primary'
@@ -42,6 +44,93 @@ def cards(key='scope', answered=False, rendered=True, stale=False):
     meta = html.escape(json.dumps({'project': 'Thanos', 'question': 'Q1', 'task': 'alpha', 'key': key}), quote=True)
     body = 'Old question' if stale else question['title'] + question['context'] + ''.join(o['value'] + o['label'] + o['detail'] for o in question['options'])
     (home / 'data/lavish/decisions/inbox.html').write_text(f'<form class="decision" data-meta="{meta}">{body}</form>' if rendered else '<main>No open questions.</main>')
+
+def reply_paths():
+    cards()
+    assert run(args=('guard',)).returncode == 0
+    operational = run('fm-operational-input.sh', ('encode', 'watcher'), 'Another task finished.').stdout
+    assert operational.startswith('\u2063FIRSTMATE_OP: v1 watcher: ')
+    for marked, prompt in ((False, operational), (False, '<task-notification>Done</task-notification>'),
+                           (True, 'Hello'), (False, 'Hello')):
+        marker = home / '.fm-secondmate-home'
+        if marked:
+            marker.write_text('contracts-secondmate\n')
+        else:
+            marker.unlink(missing_ok=True)
+        before = (home / 'data/captain-messages.jsonl').read_bytes() if (home / 'data/captain-messages.jsonl').exists() else b''
+        for script, args, stdin in (('fm-captain-hold-prompt.sh', (), json.dumps({'prompt': prompt})),
+                                    ('fm-request.sh', ('inject', 'reply-path'), prompt)):
+            result = run(script, args, stdin)
+            assert result.returncode == 0, (script, result.stderr)
+            assert all(word in result.stdout for word in ('Keep A or B?', 'Keeps the field', 'Removes the field', 'recommended')), ('reply context omitted', marked, prompt, script, result.stdout)
+            if args:
+                assert result.stdout.splitlines()[0] == 'reply-path', result.stdout
+        if marked or prompt != 'Hello':
+            for command in (('capture', 'delivered', 'receipt') if marked else ('capture', 'delivered')):
+                result = run('fm-request.sh', (command, 'reply-path') if command != 'capture' else (command,), prompt)
+                assert result.returncode == 0, result.stderr
+            after = (home / 'data/captain-messages.jsonl').read_bytes() if (home / 'data/captain-messages.jsonl').exists() else b''
+            assert after == before, 'excluded input changed human request tracking'
+    for name in ('data/lavish/decisions/inbox.json', 'data/lavish/decisions/inbox.html', 'data/captain-messages.jsonl'):
+        (home / name).unlink(missing_ok=True)
+    print('ok - R1-1: Claude and omp preserve full decision context on operational and marked-home replies; excluded input stays uncaptured')
+
+def large_history():
+    history_home = tmp / 'large-history'
+    for name in ('state', 'data/lavish/decisions', 'config'):
+        (history_home / name).mkdir(parents=True)
+    (history_home / 'AGENTS.md').touch()
+    (history_home / 'bin').symlink_to(home / 'bin', target_is_directory=True)
+    subprocess.run(['git', 'init', '-q', str(history_home)], check=True)
+    (history_home / 'data/backlog.md').write_text('## In flight\n' + ''.join(f'- [ ] t{i} - task {i} (repo: firstmate)\n' for i in range(20)) + '\n## Queued\n\n## Done\n')
+    for i in range(20):
+        (history_home / f'state/t{i}.meta').write_text('project=projects/firstmate\nkind=ship\nmode=no-mistakes\nyolo=off\nbackend=codex\n')
+        (history_home / f'state/t{i}.status').write_text('working: synthetic realistic status history\n' * 2000)
+    with (history_home / 'state/t19.status').open('a') as handle:
+        handle.write('needs-decision [key=scope]: Should I keep A or B?\n')
+    question = {'id': 'Q1', 'task': 't19', 'key': 'scope', 'title': 'Keep A or B?', 'context': '<p>A keeps it. B removes it.</p>', 'answer': '',
+                'options': [{'value': 'A', 'label': 'Keep', 'detail': 'Keeps it', 'recommended': True}, {'value': 'B', 'label': 'Remove', 'detail': 'Removes it'}]}
+    inbox = history_home / 'data/lavish/decisions'
+    (inbox / 'inbox.json').write_text(json.dumps({'Firstmate': [question]}))
+    meta = html.escape(json.dumps({'project': 'Firstmate', 'question': 'Q1', 'task': 't19', 'key': 'scope'}), quote=True)
+    (inbox / 'inbox.html').write_text(f'<form data-meta="{meta}">' + question['title'] + question['context'] + ''.join(o['value'] + o['label'] + o['detail'] for o in question['options']) + '</form>')
+    profile = tmp / 'history-profile.tsv'
+    startup = tmp / 'history-profile.bash'
+    startup.write_text("""set -T
+trap 'case "$BASH_COMMAND" in status_open_decisions*|status_line_verb*) printf "%s\\t%s\\t%s\\t%s\\n" "${FUNCNAME[0]:-main}" "$BASH_SUBSHELL" "${FUNCNAME[1]:-main}" "${BASH_COMMAND%% *}" >> "$FM_HISTORY_PROFILE" ;; esac' DEBUG
+""")
+    history_env = {**env, 'FM_HOME': str(history_home), 'FM_ROOT_OVERRIDE': str(history_home), 'FM_STATE_OVERRIDE': str(history_home / 'state'),
+                   'FM_DATA_OVERRIDE': str(history_home / 'data'), 'FM_CONFIG_OVERRIDE': str(history_home / 'config'),
+                   'BASH_ENV': str(startup), 'FM_HISTORY_PROFILE': str(profile)}
+    started = time.monotonic()
+    result = subprocess.run(['bash', str(history_home / 'bin/fm-decision-inbox.sh'), 'context'], env=history_env, text=True, capture_output=True)
+    elapsed = time.monotonic() - started
+    assert result.returncode == 0, result.stderr
+    assert all(word in result.stdout for word in ('t19 [key=scope]', 'Should I keep A or B?', 'Keeps it', 'Removes it', 'recommended')), result.stdout
+    events = [line.split('\t') for line in profile.read_text().splitlines()]
+    folds = [int(depth) for function, depth, parent, invocation in events if function == invocation == 'status_open_decisions']
+    parsers = [int(depth) for function, depth, parent, invocation in events if function == invocation == 'status_line_verb' and parent == 'status_open_decisions']
+    assert len(folds) == 20 and len(parsers) >= 40000, ('profiler did not observe the complete canonical fold', len(folds), len(parsers))
+    subprocess_parsers = sum(depth > min(folds) for depth in parsers)
+    print(f'R1-4 observation: tasks=20 history_lines=40000 parser_calls={len(parsers)} parser_subshells={subprocess_parsers} elapsed_s={elapsed:.4f}', flush=True)
+    assert subprocess_parsers == 0, ('R1-4: canonical history still forks a parser per line', subprocess_parsers)
+    history_env.pop('BASH_ENV')
+    started = time.monotonic()
+    result = subprocess.run(['bash', str(history_home / 'bin/fm-decision-inbox.sh'), 'guard'], env=history_env, text=True, capture_output=True)
+    assert result.returncode == 0, result.stderr
+    print(f'R1-4 uninstrumented guard elapsed_s={time.monotonic() - started:.4f}', flush=True)
+    print('ok - R1-4: complete 20-by-2000 history projects pending keyed options and matching coverage without per-line parser subprocesses')
+
+selected = os.environ['INBOX_TEST_CASE']
+assert selected in ('all', 'reply-paths', 'large-history'), selected
+if selected in ('all', 'reply-paths'):
+    reply_paths()
+if selected == 'reply-paths':
+    sys.exit(0)
+if selected in ('all', 'large-history'):
+    large_history()
+if selected == 'large-history':
+    sys.exit(0)
 
 assert (root / 'bin/fm-decision-inbox.sh').is_file(), 'the blocking decision inbox guard is missing'
 assert 'scope' in check(2, 'a wait without a card ended the turn')
