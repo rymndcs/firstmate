@@ -111,14 +111,6 @@ done
 # so this exempts them while guarding every real secondmate home.
 fm_primary_scope_matches "$FM_ROOT" "$STATE" || exit 0
 
-if [ "$TURN_FAILED" -eq 0 ]; then
-  "$SCRIPT_DIR/fm-decision-inbox.sh" guard || {
-    INBOX_STATUS=$?
-    : > "$STATE/.turnend-request-refused"
-    exit "$INBOX_STATUS"
-  }
-fi
-
 # Captain requests come before the payload, every loop guard and every hold: no
 # working turn ends while a captain message is unclassified (bin/fm-request.sh
 # owns the rule). Otherwise only an unusable ledger lets the stop through, and it
@@ -141,6 +133,14 @@ case $? in
     [ "$CLAUDE_MODE" -eq 0 ] || jq -cn --arg text "$REQUEST_REASON" '{systemMessage: $text}'
     ;;
 esac
+
+if [ "$TURN_FAILED" -eq 0 ]; then
+  "$SCRIPT_DIR/fm-decision-inbox.sh" guard || {
+    INBOX_STATUS=$?
+    : > "$STATE/.turnend-request-refused"
+    exit "$INBOX_STATUS"
+  }
+fi
 
 # Read the whole turn-end hook payload once; never block on unreadable/absent
 # stdin.

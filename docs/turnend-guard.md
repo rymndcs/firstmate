@@ -19,8 +19,8 @@ The guard remains a backstop; [`watcher-continuity.md`](watcher-continuity.md) o
 
 ## Captain request check
 
-After the primary-scope check, the guard first requires inbox coverage for pending questions and approval waits through `bin/fm-decision-inbox.sh guard`; [rules-read-guard.md](rules-read-guard.md#pending-questions-and-approval-waits) owns that contract and reply-context listing.
-Before the hook payload, every loop guard, hold and supervision check, it then runs `bin/fm-request.sh guard`, whose header owns the request rule.
+After the primary-scope check, the guard runs `bin/fm-request.sh guard`, whose header owns the request rule.
+When that check permits continuation, it requires inbox coverage through `bin/fm-decision-inbox.sh guard` before the hook payload, every loop guard, hold and supervision check; [rules-read-guard.md](rules-read-guard.md#pending-questions-and-approval-waits) owns that contract and reply-context listing.
 It refuses the turn end while a captain message is unclassified or was answered without the open requests in context, on every attempt rather than once per turn, except after a turn the provider failed.
 A request or inbox refusal never uses up the turn's supervision refusal.
 A captain hold does not waive it, because classifying a message starts no work.
@@ -37,7 +37,7 @@ Claude Code overrides a Stop hook after 8 consecutive refusals and shows hook co
 
 ## Shared predicate
 
-The guard first calls the shared primary scope, then the inbox and main-primary request checks above, then the supervision predicate.
+The guard first calls the shared primary scope, then the main-primary request and inbox checks above, then the supervision predicate.
 A secondmate home runs its own primary Firstmate session, so a genuine `.fm-secondmate-home` marker includes it whether the home is a linked worktree or plain clone.
 The marker must be a regular non-symlink file whose whitespace-stripped first line is a non-empty identifier containing only letters, digits, dots, underscores, and dashes.
 An unmarked checkout or invalid marker falls through to the git-dir check.

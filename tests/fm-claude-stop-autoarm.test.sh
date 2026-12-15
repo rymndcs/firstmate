@@ -33,6 +33,8 @@ install_autoarm_scripts() {
   cp "$ROOT/bin/fm-state-path.pl" "$dir/bin/fm-state-path.pl"
   cp "$ROOT/bin/fm-session-lock-lib.sh" "$dir/bin/fm-session-lock-lib.sh"
   cp "$ROOT/bin/fm-lock.sh" "$dir/bin/fm-lock.sh"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$dir/bin/fm-decision-inbox.sh"
+  chmod +x "$dir/bin/fm-decision-inbox.sh"
   chmod +x "$dir/bin/fm-claude-stop-autoarm.sh" "$dir/bin/fm-lock.sh"
 }
 
