@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Pending decisions and approval waits, projected from the canonical fleet view.
-# Usage: fm-decision-inbox.sh context|guard|--json
+# Usage: fm-decision-inbox.sh context|guard
 # context lists every pending wait and the full card options for reply injection.
 # guard exits 2 while a wait lacks a matching unanswered, rendered inbox card.
-# --json emits the shared projection. No command edits the inbox or decides work.
+# No command edits the inbox or decides work.
 # Keyed worker decisions retain their key. A completed ship awaiting landing uses
 # merge-go. Done backlog records and failed work do not create landing waits.
 # Cards come from FM_DATA_OVERRIDE/lavish/decisions/inbox.{json,html}, otherwise
@@ -20,8 +20,8 @@ DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 fm_primary_scope_matches "$FM_ROOT" "$STATE" || exit 0
 case "${1:-}" in
   --help|-h) awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; exit 0 ;;
-  context|guard|--json) ;;
-  *) echo 'usage: fm-decision-inbox.sh context|guard|--json' >&2; exit 2 ;;
+  context|guard) ;;
+  *) echo 'usage: fm-decision-inbox.sh context|guard' >&2; exit 2 ;;
 esac
 snapshot=$("$SCRIPT_DIR/fm-fleet-snapshot.sh" --json) || {
   echo 'DECISION INBOX: pending waits could not be read; restore the fleet view before ending the turn.' >&2

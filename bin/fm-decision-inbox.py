@@ -125,9 +125,7 @@ def context(waits):
 def main():
     command, data = sys.argv[1], Path(sys.argv[2])
     waits = projection(json.load(sys.stdin), data)
-    if command == '--json':
-        print(json.dumps(waits))
-    elif command == 'context':
+    if command == 'context':
         text = context(waits)
         if text:
             print(text)
