@@ -47,7 +47,9 @@ Its executable header owns commands, paths and identity details.
 Its Python owner also supplies request injection directly, avoiding a second interpreter and repeated checkout admission.
 A fresh conservative scan of metadata, status and backlog markers skips fleet collection only when no wait is possible; candidates still use the canonical fleet snapshot and projection rather than a second work database or cached verdict.
 The shared status fold parses retained history in the current shell, retaining whole-stream semantics without a parser subprocess for each line.
-Open worker decisions preserve their keyed identity, and actionable durable holds preserve their originating task and decision key.
+Open worker decisions preserve their keyed identity.
+Actionable durable holds preserve their originating task and decision key only while their origin is in the metadata-backed task inventory, its backlog record is not Done, and its current state is not failed.
+Shelved and backlog-only holds with no eligible origin stay out of reply context and inbox coverage without changing their stored records.
 A completed ship with yolo off or absent and a recorded PR or a ready local branch is represented by the `merge-go` key until its backlog record is Done.
 If the worker directory is gone and current state is unknown, a durable done event retains that approval wait.
 Active work takes precedence over that event, and autonomous landing does not create an implicit human approval wait.
