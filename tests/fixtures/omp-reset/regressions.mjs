@@ -1,9 +1,23 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { fork, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync, unlinkSync, watch } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 const home = process.env.FM_HOME;
 const scenario = process.argv[2];
+if (scenario === 'context-foreign-main' && !process.send) {
+  const primary = fork(new URL(import.meta.url), [scenario], { stdio: ['inherit', 'inherit', 'inherit', 'ipc'] });
+  primary.on('message', ({ phase }) => {
+    const sibling = spawnSync(process.execPath, ['--experimental-strip-types', new URL('./foreign-main.mjs', import.meta.url).pathname, phase], {
+      env: process.env, encoding: 'utf8',
+    });
+    process.stdout.write(sibling.stdout);
+    process.stderr.write(sibling.stderr);
+    primary.send({ status: sibling.status });
+  });
+  const [status] = await once(primary, 'exit');
+  process.exit(status ?? 1);
+}
 const { default: extension } = await import(pathToFileURL(`${home}/.omp/extensions/fm-primary-omp.ts`));
 const chain = new Proxy(() => chain, { get: () => chain });
 const handlers = new Map(), tools = new Map(), commands = new Map();
@@ -157,6 +171,7 @@ async function rearm(context, claim = '', defer = false) {
 }
 extension(pi);
 mkdirSync(`${home}/state/classifier-away`, { recursive: true });
+writeFileSync(`${home}/state/.lock`, `${process.pid}\n`);
 writeFileSync(`${home}/state/classifier-away/.afk`, '');
 assert.deepEqual(classify('I am back; please show the investigation results.'), ['', '', 'yes'], 'a real human return must remain unmarked and end away mode');
 await emit('session_start');
@@ -363,6 +378,109 @@ if (scenario === 'blank-editor') {
     assert.equal(afterProbe.some(result => result?.block), false,
       'the actual-owner probe must not leave primary scope active for later reset scenarios');
   }
+} else if (scenario === 'context-foreign-main') {
+  await arm();
+  admitHeartbeat();
+  contextUsage = { percent: 41 };
+  const high = await rearm(ctx, '', true);
+  const loaded = readFileSync(`${home}/state/.omp-extension-loaded`, 'utf8');
+  for (const phase of ['session_start', 'session_switch', 'tool_call']) {
+    const response = once(process, 'message');
+    process.send({ phase });
+    const [{ status }] = await response;
+    assert.equal(status, 0, `the separately registered sibling must reach ${phase} under the real live lock`);
+    assert.equal(readFileSync(`${home}/state/.omp-extension-loaded`, 'utf8'), loaded,
+      'the existing loaded-marker guard must preserve the live primary marker');
+    const result = high();
+    assert.equal(result.status, 2, `sibling ${phase} must not replace the pending 41-percent reading; ${result.stderr}`);
+    assert.match(result.stderr, /reset required/);
+  }
+  process.disconnect();
+} else if (scenario === 'context-async-completion') {
+  await arm();
+  admitHeartbeat();
+  contextUsage = { percent: 41 };
+  const clock = Date.now;
+  Date.now = () => 1800000000000;
+  try {
+    const sizes = [];
+    let completed = 0;
+    for (const total of [2, 20]) {
+      for (; completed < total; completed++) {
+        const event = { toolName: 'bash', toolCallId: `native-call-${completed}`, input: {
+          command: 'printf fixture', async: true, timeout: 0,
+        } };
+        await emit('tool_call', event);
+        await emit('tool_result', { ...event, content: [], isError: false,
+          details: { async: { state: 'running', jobId: `job-${completed}` } } });
+        await emit('message_end', { message: {
+          role: 'custom', customType: 'async-result', attribution: 'agent', display: true,
+          content: 'completed', timestamp: Date.now(), details: {
+            meta: { source: { type: 'report', value: 'background job delivery' } },
+            jobs: [{ jobId: `job-${completed}`, type: 'bash', status: 'completed' }],
+          },
+        } });
+      }
+      await emit('tool_result', { toolName: 'bash', toolCallId: 'synchronous-control', content: [], isError: false });
+      sizes.push(readFileSync(`${home}/state/.omp-context-percent`).length);
+      console.log(`completed jobs=${total} transport bytes=${sizes.at(-1)}`);
+    }
+    assert.equal(sizes[1], sizes[0], 'completed async-result deliveries must not grow subsequent transport saves');
+    const record = JSON.parse(readFileSync(`${home}/state/.omp-context-percent`, 'utf8'));
+    assert.deepEqual(record, { session, pid: process.pid, percent: 41, timestamp: Date.now() },
+      'completed history must leave only the current measurement and its live-session binding');
+    const result = await rearm(ctx);
+    assert.equal(result.status, 2, 'completed async jobs must retain the current high reading for the real arm');
+  } finally {
+    Date.now = clock;
+  }
+} else if (scenario === 'context-lock-binding') {
+  await arm();
+  admitHeartbeat();
+  contextUsage = { percent: 41 };
+  const pending = await rearm(ctx, '', true);
+  const original = readFileSync(`${home}/state/.omp-context-percent`, 'utf8');
+  const current = JSON.parse(original);
+  const transition = readFileSync(`${home}/state/.omp-watch-transition`);
+  const receipt = readFileSync(`${home}/state/.omp-watch-arm-result`);
+  const execute = () => {
+    writeFileSync(`${home}/state/.omp-watch-transition`, transition);
+    writeFileSync(`${home}/state/.omp-watch-arm-result`, receipt);
+    return pending();
+  };
+  for (const [name, record, lock] of [
+    ['foreign-session', { ...current, session: 'foreign' }, process.pid],
+    ['foreign-process', { ...current, pid: process.ppid }, process.pid],
+    ['foreign-lock', current, process.ppid],
+    ['dead-lock', { ...current, pid: 2147483647 }, 2147483647],
+    ['zero-lock', { ...current, pid: 0 }, 0],
+    ['one-lock', { ...current, pid: 1 }, 1],
+    ['missing-lock', current, null],
+    ['malformed-lock', current, 'invalid'],
+    ['old-transport', { session, calls: { 'after-context-refusal-1': 41 } }, process.pid],
+    ['null-record', null, process.pid],
+  ]) {
+    writeFileSync(`${home}/state/.omp-context-percent`, JSON.stringify(record));
+    if (lock === null) unlinkSync(`${home}/state/.lock`);
+    else writeFileSync(`${home}/state/.lock`, `${lock}\n`);
+    const result = execute();
+    assert.equal(result.status, 0, `${name}: unbound context must be unavailable, overriding inherited high usage; ${result.stderr}`);
+  }
+  writeFileSync(`${home}/state/.lock`, `${process.pid}\n`);
+  writeFileSync(`${home}/state/.omp-context-percent`, '{');
+  assert.equal(execute().status, 0, 'malformed context must be unavailable, overriding inherited high usage');
+  writeFileSync(`${home}/state/.omp-context-percent`, original);
+  assert.equal(execute().status, 2, 'a measurement bound to the live process and native session must require reset');
+  unlinkSync(`${home}/state/.omp-context-percent`);
+  assert.equal(execute().status, 2, 'an absent transport must retain the explicit environment fallback');
+  session = 'replacement';
+  await emit('session_switch');
+  contextUsage = { percent: 1 };
+  await emit('tool_call', { toolName: 'read', toolCallId: 'replacement-read', input: { path: 'data/backlog.md' } });
+  await emit('tool_result', { toolName: 'bash', toolCallId: 'old-call', content: [], isError: false });
+  const replacement = JSON.parse(readFileSync(`${home}/state/.omp-context-percent`, 'utf8'));
+  assert.equal(replacement.session, session, 'a late old result must not replace the new session measurement');
+  assert.equal(replacement.percent, 1, 'a new session main tool call must replace old context');
 } else if (scenario === 'context-overlapping') {
   await arm();
   admitHeartbeat();
@@ -383,8 +501,7 @@ if (scenario === 'blank-editor') {
     assert.deepEqual(ordinaryInput, expectedOrdinary, 'ordinary named commands must retain all visible input bytes across repeated hooks');
   }
   await emit('tool_result', { toolName: 'bash', toolCallId: 'ordinary-call', input: ordinary, content: [], isError: false });
-  assert.equal(JSON.parse(readFileSync(`${home}/state/.omp-context-percent`, 'utf8')).calls['ordinary-call'], undefined,
-    'completed calls must release their context transport entries');
+  const latest = readFileSync(`${home}/state/.omp-context-percent`, 'utf8');
   for (const handler of handlers.get('tool_call') ?? []) {
     await handler({ toolName: 'bash', toolCallId: 'sub-call', input: { command: 'printf subagent' } }, {
       ...ctx, agent: { kind: 'sub' }, sessionManager: { getSessionId: () => 'sub-session' },
@@ -395,8 +512,13 @@ if (scenario === 'blank-editor') {
       ...ctx, agent: { kind: 'sub' },
     });
   }
-  assert.equal(high().status, 2, 'overlapping low-context calls must not replace an earlier high-context reading');
-  assert.equal(low().status, 0, 'overlapping calls must each receive their own current reading');
+  assert.equal(readFileSync(`${home}/state/.omp-context-percent`, 'utf8'), latest,
+    'subagent calls and results must not replace the main measurement');
+  assert.equal(high().status, 0, 'deferred calls must observe the latest main-agent reading');
+  admitHeartbeat();
+  contextUsage = { percent: 41 };
+  await emit('tool_call', { toolName: 'read', toolCallId: 'latest-read', input: { path: 'data/backlog.md' } });
+  assert.equal(low().status, 2, 'every main-agent tool call must refresh the latest reading for an older deferred arm');
 } else if (scenario === 'context-rearm-fresh') {
   await arm();
   admitHeartbeat();

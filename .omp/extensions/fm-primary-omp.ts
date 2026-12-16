@@ -559,28 +559,17 @@ function registerRulesRead(pi: ExtensionAPI) {
 }
 
 export default function (pi: ExtensionAPI) {
-  let contextSession = "";
-  let contextCalls: Record<string, number | null> = {};
-  const saveContext = () => {
+  pi.on("tool_call", (_event, ctx) => {
+    if (!isMainAgent(ctx) || lockOwnership() === "other") return;
     mkdirSync(state, { recursive: true });
     const file = `${state}/.omp-context-percent`;
     const temporary = `${file}.${randomUUID()}`;
-    writeFileSync(temporary, JSON.stringify({ session: contextSession, calls: contextCalls }) + "\n", { mode: 0o600, flag: "wx" });
+    writeFileSync(temporary, JSON.stringify({
+      session: ctx?.sessionManager?.getSessionId?.() ?? "", pid: process.pid,
+      percent: ctx?.getContextUsage?.()?.percent ?? null, timestamp: Date.now(),
+    }) + "\n", { mode: 0o600, flag: "wx" });
     renameSync(temporary, file);
-  };
-  pi.on("tool_result", (event, ctx) => {
-    if (!isMainAgent(ctx) || event.toolName !== "bash" || event.details?.async?.state === "running") return;
-    delete contextCalls[event.toolCallId];
-    saveContext();
   });
-  const resetContext = (_event: unknown, ctx: ExtensionContext) => {
-    if (!isMainAgent(ctx)) return;
-    contextSession = ctx?.sessionManager?.getSessionId?.() ?? "";
-    contextCalls = {};
-    saveContext();
-  };
-  pi.on("session_start", resetContext);
-  pi.on("session_switch", resetContext);
   registerRequestTracking(pi);
   registerRulesRead(pi);
   const reset = registerWatchReset(pi, root, fmHome, state);
@@ -619,14 +608,6 @@ export default function (pi: ExtensionAPI) {
     if (armResult.code === 2) {
       return { block: true, reason: armResult.stderr.trim() || "denied by the watcher-arm PreToolUse seatbelt" };
     }
-    if (!isMainAgent(ctx)) return { input: event.input };
-    const session = ctx?.sessionManager?.getSessionId?.() ?? "";
-    if (contextSession !== session) {
-      contextSession = session;
-      contextCalls = {};
-    }
-    contextCalls[event.toolCallId] = ctx?.getContextUsage?.()?.percent ?? null;
-    saveContext();
     return { input: event.input };
   });
 

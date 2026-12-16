@@ -5,7 +5,9 @@
 # decision, idle-recheck, unknown, watching-only. Semantic work/input reasons
 # remain claims. A verified clean bare/watching-only arm exits 2 naming
 # firstmate_watch_reset only above 40% native context usage, transported in
-# .omp-context-percent by session/tool call without changing bash command text.
+# .omp-context-percent as the latest {session,pid,percent,timestamp} measurement
+# on every main-agent tool call without changing bash command text. Only a matching
+# native session and live session-lock PID are accepted; no call history is retained.
 # FM_OMP_CONTEXT_PERCENT remains the fallback when that transport is absent.
 # Lower or unavailable usage allows plain arming; unknown evidence warns and allows.
 #
@@ -259,11 +261,19 @@ record_drain() {
     '.classes=(.classes + $classes | unique) | .watermark=$watermark | .batch=$batch | .uncertain=(.uncertain or ($classes | index("unknown") != null)) | .recovery=null' | publish || return 1
 }
 arm_transition() {
-  local claim=$1 detail=$2 verdict=allow observed generation=1 watermark=0 batch='' successor current percent
+  local claim=$1 detail=$2 verdict=allow observed generation=1 watermark=0 batch='' successor current percent lock_pid
   percent=${FM_OMP_CONTEXT_PERCENT:-}
   if [ -e "$STATE/.omp-context-percent" ] || [ -L "$STATE/.omp-context-percent" ]; then
-    percent=$(fm_state_path read "$STATE/.omp-context-percent" | jq -r --arg session "$SESSION" --arg call "$CALL" \
-      'if .session == $session then .calls[$call] else null end' 2>/dev/null) || percent=''
+    percent=''
+    lock_pid=$(fm_state_path read "$STATE/.lock" 2>/dev/null) || lock_pid=''
+    case "$lock_pid" in
+      ''|*[!0-9]*|0|1) ;;
+      *)
+        if kill -0 "$lock_pid" 2>/dev/null; then
+          percent=$(fm_state_path read "$STATE/.omp-context-percent" | jq -r --arg session "$SESSION" --arg pid "$lock_pid" \
+            'if .session == $session and (.pid | tostring) == $pid then .percent else null end' 2>/dev/null) || percent=''
+        fi ;;
+    esac
   fi
   case "$claim" in
     ''|watching-only|unknown|work-pending|unanswered-input|chat-question|stow-incomplete|decision|idle-recheck) ;;
