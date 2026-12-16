@@ -164,8 +164,22 @@ def no_waits():
         meta.write_text(metadata); status.write_text(event)
         assert 'merge-go' in invoke(expected=2)
     meta.unlink(); status.unlink()
-    backlog.write_text('## In flight\n\n## Queued\n- [ ] hold-scope - Choose scope (kind: captain, hold-kind: captain, hold: choose a scope)\n  Origin: alpha\n  Decision key: scope\n\n## Done\n')
+    backlog.write_text('## In flight\n\n## Queued\n- [ ] hold-scope - Choose scope (kind: captain, hold-kind: captain, hold: shelved until I ask)\n  Origin: alpha\n  Decision key: scope\n\n## Done\n')
+    assert not invoke(), 'shelved hold with no live origin blocked the turn'
+    assert not invoke('context'), 'shelved hold with no live origin reached reply context'
+    meta.write_text('kind=scout\nproject=projects/firstmate\n')
+    status.write_text('working: resumed work\n')
     assert 'scope' in invoke(expected=2)
+    status.write_text('needs-decision [key=live-choice]: Which live choice?\n')
+    live_waits = invoke(expected=2)
+    assert 'alpha [key=live-choice]' in live_waits and 'alpha [key=scope]' in live_waits, live_waits
+    meta.unlink()
+    assert not invoke(), 'stale status revived a shelved hold without live metadata'
+    assert not invoke('context'), 'stale status revived a shelved question in replies'
+    backlog.write_text('## In flight\n\n## Queued\n- [ ] hold-scope - Choose scope (kind: captain, hold-kind: captain, hold: choose a scope)\n  Origin: alpha\n  Decision key: scope\n\n## Done\n')
+    assert not invoke(), 'backlog-only hold blocked the turn'
+    assert not invoke('context'), 'backlog-only hold reached reply context'
+    status.unlink()
     backlog.write_text('## In flight\n\n## Queued\n\n## Done\n')
     meta.mkdir()
     before = (cost / 'state/snapshot-calls').read_text()

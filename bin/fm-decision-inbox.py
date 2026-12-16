@@ -64,11 +64,13 @@ def plain(text):
 def pending(snapshot):
     records = {row['id']: row for row in snapshot['backlog']['records'] if row.get('structured')}
     waits = {}
+    live_tasks = set()
     for task in snapshot['tasks']:
         task_id = task['id']
         row = records.get(task_id, {})
         if row.get('state') == 'done' or task['current_state']['state'] == 'failed':
             continue
+        live_tasks.add(task_id)
         for decision in task['hints']['open_decisions']:
             if decision['verb'] == 'needs-decision':
                 waits[task_id, decision['key']] = {'task': task_id, 'key': decision['key'], 'summary': decision['summary']}
@@ -81,6 +83,8 @@ def pending(snapshot):
             continue
         body = '\n'.join(row.get('body_lines', []))
         origin = next((line.removeprefix('Origin: ').strip() for line in body.splitlines() if line.startswith('Origin: ')), row['id'])
+        if origin not in live_tasks:
+            continue
         key = next((line.removeprefix('Decision key: ').strip() for line in body.splitlines() if line.startswith('Decision key: ')), row['id'])
         waits[origin, key] = {'task': origin, 'key': key, 'summary': row['title'] + ': ' + row['hold_reason']}
     return list(waits.values())
