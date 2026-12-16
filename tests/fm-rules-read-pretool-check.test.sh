@@ -262,6 +262,26 @@ for path in required:
     numbered = f'[{path}#1C0F]\n' + '\n'.join(f'{i}:{line}' for i, line in enumerate(path.read_text().splitlines(), 1))
     call('read', inputs, 'PostToolUse', {'content': [{'type': 'text', 'text': numbered}], 'isError': False}, tool_use_id=identity)
 check(call(inputs={'command': protected[0]}), 0, 'complete native omp reads did not release send')
+call(phase='UserPromptSubmit', prompt='raw omp read event')
+for path in required:
+    inputs = {'path': str(path) + ':raw'}
+    call('read', inputs)
+    identity = f'c{counter}'
+    call('read', inputs, 'PostToolUse', {'content': [{'type': 'text', 'text': path.read_text()}], 'isError': False}, tool_use_id=identity)
+check(call(inputs={'command': protected[0]}), 0, 'verbatim omp raw reads did not release send')
+call(phase='UserPromptSubmit', prompt='cut omp raw read event')
+for path in required:
+    inputs = {'path': str(path) + ':raw'}
+    call('read', inputs)
+    identity = f'c{counter}'
+    call('read', inputs, 'PostToolUse', {'content': [{'type': 'text', 'text': path.read_text()[:-5]}], 'isError': False}, tool_use_id=identity)
+check(call(inputs={'command': protected[0]}), 2, 'partial omp raw reads bought receipts')
+call(phase='UserPromptSubmit', prompt='raw omp read event again')
+for path in required:
+    inputs = {'path': str(path) + ':raw'}
+    call('read', inputs)
+    identity = f'c{counter}'
+    call('read', inputs, 'PostToolUse', {'content': [{'type': 'text', 'text': path.read_text()}], 'isError': False}, tool_use_id=identity)
 check(call(inputs={'command': protected[1]}), 0, 'whole reads did not release brief')
 check(call(inputs={'command': protected[2]}), 0, 'whole reads did not release spawn')
 check(call(inputs={'command': protected[0]}, session='two'), 2, 'another session borrowed receipts')
