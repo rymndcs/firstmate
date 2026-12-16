@@ -743,7 +743,11 @@ FIXTURE
   cat > "$dir/latebin/grep" <<'FIXTURE'
 #!/usr/bin/env bash
 if [ "$FM_TEST_LATE_HOLD_POINT" = banner ] && [ "${1:-}" = -E ]; then
-  "$FM_HOME/bin/fm-captain-hold.sh" set 'late hold during banner preparation'
+  case "${3:-}" in
+    "$FM_HOME/state/".claude-autoarm-output.*)
+      "$FM_HOME/bin/fm-captain-hold.sh" set 'late hold during banner preparation'
+      ;;
+  esac
 fi
 exec /usr/bin/grep "$@"
 FIXTURE
