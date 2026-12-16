@@ -2,10 +2,10 @@
 # Pending decisions and approval waits, projected from the canonical fleet view.
 # Usage: fm-decision-inbox.sh context|guard
 # context lists every pending wait and the full card options for reply injection.
-# guard exits 2 while a wait lacks a matching unanswered, rendered inbox card.
+# context exits 2 if review state or pending waits could not be read.
+# guard also exits 2 while a wait lacks a matching unanswered, rendered inbox card.
 # No command edits the inbox or decides work.
-# Keyed worker decisions retain their key. A completed ship awaiting landing uses
-# merge-go. Done backlog records and failed work do not create landing waits.
+# docs/rules-read-guard.md owns pending-wait identity and landing eligibility.
 # Cards come from FM_DATA_OVERRIDE/lavish/decisions/inbox.{json,html}, otherwise
 # FM_HOME/data. Both the stored task/key and rendered form metadata must match.
 # Primary homes only; worker task worktrees are inert.
