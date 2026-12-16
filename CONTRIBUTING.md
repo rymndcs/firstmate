@@ -95,7 +95,8 @@ Portable shard balance evidence lives in `docs/fm-test-portable-shards.md`.
 Local no-mistakes Test stays intent-targeted and must not wire `commands.test` to `--all` or a `tests/*.test.sh` walk.
 Family selection is the ordinary local path; `--all` is deliberate full regression only.
 CI owns broad regression across required portable parallel shards, the portable serial lane's separate-runner shards, the Herdr lane, lint, invariants, and the coverage guard in [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
-The stock macOS Bash compatibility job runs only in `kunchenguid/firstmate` and is skipped in forks, including `rymndcs/firstmate`; its existing commands can be run locally on macOS.
+The stock macOS Bash compatibility job runs only in `kunchenguid/firstmate` and is skipped in forks, including `rymndcs/firstmate`.
+To run the existing `Run snapshot consumers with stock Bash` step from [the workflow](.github/workflows/ci.yml) locally on macOS, use `/bin/bash` with `FM_QUOTA_AXI_READING_DISABLE=1` and `RUNNER_TEMP` set to a writable temporary directory.
 Use `bin/fm-test-run.sh --list-lanes` for exact lane names and `--help` for `--jobs` rules and required gate-skip flags when reproducing a lane locally.
 Discover tests by listing `tests/*.test.sh`: each is a self-contained bash script named `<subject>.test.sh`, and its header comment describes what it covers, so pass one to `bin/fm-test-run.sh` to focus on a subject with canonical timing output.
 Tests that need a real optional backend or an explicit opt-in (real herdr/zellij/cmux smoke tests, the live Pi regression) skip themselves and print the tool or environment gate needed to enable them, so the portable suite remains safe on machines without those tools.
