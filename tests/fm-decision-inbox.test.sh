@@ -29,6 +29,27 @@ shutil.copytree(root / 'bin', home / 'bin')
 (home / 'state/alpha.meta').write_text('project=projects/thanos\nkind=ship\nmode=no-mistakes\nyolo=off\n')
 (home / 'state/alpha.status').write_text('needs-decision [key=scope]: Should I keep A or B?\nworking: unrelated progress\n')
 env = {**os.environ, 'FM_HOME': str(home), 'FM_ROOT_OVERRIDE': str(home), 'FM_STATE_OVERRIDE': str(home / 'state'), 'FM_DATA_OVERRIDE': str(home / 'data')}
+fakebin = tmp / 'fakebin'
+fakebin.mkdir()
+review = tmp / 'review.json'
+review.write_text(json.dumps({'reviewDecision': 'APPROVED'}))
+calls = tmp / 'gh-calls'
+(fakebin / 'gh').write_text('''#!/usr/bin/env python3
+import os
+from pathlib import Path
+import sys
+assert sys.argv[1:3] == ['pr', 'view'] and sys.argv[4:] == ['--json', 'reviewDecision'], sys.argv
+assert sys.argv[3] in ('https://github.com/example/app/pull/12', 'https://github.com/example/app/pull/13'), sys.argv
+with Path(os.environ['INBOX_GH_CALLS']).open('a') as handle:
+    handle.write(sys.argv[3] + '\\n')
+print(Path(os.environ['INBOX_REVIEW']).read_text() if sys.argv[3].endswith('/12') else '{"reviewDecision":"APPROVED"}')
+if os.environ.get('INBOX_GH_FAIL_URL') == sys.argv[3]:
+    print('injected GitHub lookup failure', file=sys.stderr)
+    sys.exit(1)
+sys.exit(int(os.environ.get('INBOX_GH_EXIT', '0')))
+''')
+(fakebin / 'gh').chmod(0o755)
+env.update(PATH=str(fakebin) + os.pathsep + env['PATH'], INBOX_REVIEW=str(review), INBOX_GH_CALLS=str(calls))
 
 def run(script='fm-decision-inbox.sh', args=('guard',), stdin=''):
     return subprocess.run(['bash', str(home / 'bin' / script), *args], input=stdin, text=True, env=env, capture_output=True)
@@ -40,10 +61,141 @@ def check(code, why, script='fm-decision-inbox.sh', args=('guard',), stdin=''):
 
 def cards(key='scope', answered=False, rendered=True, stale=False):
     question = {'task': 'alpha', 'key': key, 'id': 'Q1', 'title': 'Keep A or B?', 'context': '<p>A keeps the field. B removes it.</p>', 'options': [{'value': 'A', 'label': 'Keep', 'detail': 'Keeps the field', 'recommended': True}, {'value': 'B', 'label': 'Remove', 'detail': 'Removes the field'}], 'answer': 'A' if answered else ''}
-    (home / 'data/lavish/decisions/inbox.json').write_text(json.dumps({'Thanos': [question]}))
-    meta = html.escape(json.dumps({'project': 'Thanos', 'question': 'Q1', 'task': 'alpha', 'key': key}), quote=True)
-    body = 'Old question' if stale else question['title'] + question['context'] + ''.join(o['value'] + o['label'] + o['detail'] for o in question['options'])
-    (home / 'data/lavish/decisions/inbox.html').write_text(f'<form class="decision" data-meta="{meta}">{body}</form>' if rendered else '<main>No open questions.</main>')
+    render_cards([question], rendered, stale)
+
+def render_cards(questions, rendered=True, stale=False):
+    (home / 'data/lavish/decisions/inbox.json').write_text(json.dumps({'Thanos': questions}))
+    forms = []
+    for question in questions:
+        meta = html.escape(json.dumps({'project': 'Thanos', 'question': question['id'], 'task': question['task'], 'key': question['key']}), quote=True)
+        body = 'Old question' if stale else question['title'] + question['context'] + ''.join(o['value'] + o['label'] + o['detail'] for o in question['options'])
+        forms.append(f'<form class="decision" data-meta="{meta}">{body}</form>')
+    (home / 'data/lavish/decisions/inbox.html').write_text(''.join(forms) if rendered else '<main>No open questions.</main>')
+
+def pr_review():
+    meta, status = home / 'state/alpha.meta', home / 'state/alpha.status'
+    original_meta, original_status = meta.read_text(), status.read_text()
+    meta.write_text(original_meta + 'pr=https://github.com/example/app/pull/12\n')
+    status.write_text('done: PR checks green\n')
+    (home / 'state/beta.meta').write_text(meta.read_text())
+    (home / 'state/beta.status').write_text(status.read_text())
+    for decision in ('REVIEW_REQUIRED', 'CHANGES_REQUESTED', 'APPROVED', '', None):
+        review.write_text(json.dumps({'reviewDecision': decision}))
+        eligible = decision in ('APPROVED', '', None)
+        for command in ('guard', 'context'):
+            before = calls.read_text() if calls.exists() else ''
+            result = run(args=(command,))
+            expected = 2 if eligible and command == 'guard' else 0
+            assert result.returncode == expected, (decision, command, result.returncode, result.stdout, result.stderr)
+            assert ('merge-go' in result.stdout + result.stderr) == eligible, (decision, command, result.stdout, result.stderr)
+            assert calls.read_text() == before + 'https://github.com/example/app/pull/12\n', 'ready PR did not use exactly one review lookup'
+    env['INBOX_GH_EXIT'] = '1'
+    assert 'DECISION INBOX' in check(2, 'a failed review lookup was accepted')
+    del env['INBOX_GH_EXIT']
+    (home / 'state/beta.meta').unlink()
+    (home / 'state/beta.status').unlink()
+    meta.write_text(original_meta)
+    status.write_text(original_status)
+    review.write_text(json.dumps({'reviewDecision': 'APPROVED'}))
+    print('ok - ready PRs wait for team approval before merge-go; approved and review-free PRs retain guard and reply coverage')
+
+def non_github():
+    meta, status = home / 'state/alpha.meta', home / 'state/alpha.status'
+    original_meta, original_status = meta.read_text(), status.read_text()
+    status.write_text('done: ready\n')
+    for url in ('https://gitlab.example.com/g/app/-/merge_requests/7',
+                'https://gitlab.com/g/app/-/merge_requests/7',
+                'https://other.example.com/g/app/pull/7'):
+        meta.write_text(original_meta + 'pr=' + url + '\n')
+        cards(key='merge-go')
+        before = calls.read_bytes() if calls.exists() else b''
+        check(0, 'R1-1: rendered GitLab approval card did not release')
+        for script, args, stdin in (('fm-decision-inbox.sh', ('context',), ''),
+                                    ('fm-request.sh', ('inject', 'gitlab-reply'), 'hello')):
+            text = check(0, 'R1-1: non-GitHub reply failed', script, args, stdin)
+            assert all(word in text for word in ('alpha [key=merge-go]', url, 'Keeps the field', 'Removes the field')), text
+        (home / 'data/lavish/decisions/inbox.html').unlink()
+        assert 'MISSING INBOX CARD' in check(2, 'non-GitHub wait lost card enforcement')
+        assert (calls.read_bytes() if calls.exists() else b'') == before, 'R1-1: non-GitHub URL reached gh'
+    meta.write_text(original_meta)
+    status.write_text(original_status)
+    (home / 'data/lavish/decisions/inbox.json').unlink()
+    print('ok - R1-1: non-GitHub ready URLs retain guard, reply and card coverage without gh')
+
+def lookup_context():
+    bad, good = 'https://github.com/example/app/pull/12', 'https://github.com/example/app/pull/13'
+    meta, status = home / 'state/alpha.meta', home / 'state/alpha.status'
+    original_meta, original_status = meta.read_text(), status.read_text()
+    meta.write_text('project=projects/thanos\nkind=scout\nmode=no-mistakes\nyolo=off\n')
+    (home / 'state/beta.meta').write_text(original_meta + 'pr=' + bad + '\n')
+    (home / 'state/beta.status').write_text('done: ready\n')
+    cards()
+    questions = json.loads((home / 'data/lavish/decisions/inbox.json').read_text())['Thanos']
+    questions.append({'id': 'Q2', 'task': 'beta', 'key': 'merge-go', 'title': 'Merge GitHub ship?',
+                      'context': 'Ready to merge.', 'options': [], 'answer': ''})
+    render_cards(questions)
+    env['INBOX_GH_FAIL_URL'] = bad
+    text = check(0, 'R1-2: request injection failed', 'fm-request.sh', ('inject', 'error-repro'), 'hello')
+    assert all(word in text for word in ('Keep A or B?', 'A: Keep', 'B: Remove', 'Keeps the field', 'Removes the field', 'recommended')), ('R1-2: lookup erased unrelated question/options', text)
+    assert bad in text and 'review decision could not be read' in text, text
+    assert 'beta [key=merge-go]' not in text, text
+    (home / 'state/gamma.meta').write_text(original_meta + 'pr=' + good + '\n')
+    (home / 'state/gamma.status').write_text('done: ready\n')
+    (home / 'state/delta.meta').write_text((home / 'state/beta.meta').read_text())
+    (home / 'state/delta.status').write_text('done: duplicate PR\n')
+    questions.append({'id': 'Q3', 'task': 'gamma', 'key': 'merge-go', 'title': 'Merge other ship?',
+                      'context': 'Other PR ready.', 'options': [], 'answer': ''})
+    render_cards(questions)
+    for mode in ('exit', 'malformed', 'missing', 'shape'):
+        if mode == 'exit':
+            env['INBOX_GH_FAIL_URL'] = bad
+        else:
+            env.pop('INBOX_GH_FAIL_URL', None)
+            review.write_text({'malformed': '{broken', 'missing': '{}', 'shape': 'null'}[mode])
+        for script, args, stdin in (('fm-decision-inbox.sh', ('context',), ''),
+                                    ('fm-decision-inbox.sh', ('guard',), ''),
+                                    ('fm-turnend-guard.sh', ('--omp',), '{"stop_hook_active":true}'),
+                                    ('fm-request.sh', ('inject', 'error-reply'), 'hello'),
+                                    ('fm-request.sh', ('inject', 'operational-error'), '<task-notification>Done</task-notification>')):
+            before = calls.read_text().splitlines()
+            expected = 0 if script == 'fm-request.sh' else 2
+            text = check(expected, 'R1-2: lookup error changed public exit behavior', script, args, stdin)
+            assert all(word in text for word in ('alpha [key=scope]', 'Keep A or B?', 'A: Keep', 'B: Remove', 'Keeps the field', 'Removes the field', 'recommended', 'gamma [key=merge-go]', good)), (mode, script, text)
+            assert 'beta [key=merge-go]' not in text and 'delta [key=merge-go]' not in text, text
+            assert text.count('PR review decision could not be read for ' + bad) == 1, text
+            assert calls.read_text().splitlines()[len(before):] == [bad, good], ('failed URL not deduplicated', mode, script, calls.read_text())
+            if args[0] == 'guard':
+                assert 'MISSING INBOX CARD' not in text, text
+    (home / '.fm-secondmate-home').write_text('contracts-secondmate\n')
+    text = check(0, 'marked-home error context failed', 'fm-request.sh', ('inject', 'marked-error'), 'hello')
+    assert 'Keep A or B?' in text and 'Removes the field' in text and bad in text, text
+    (home / '.fm-secondmate-home').unlink()
+    (home / 'state/beta.status').write_text('needs-decision [key=scope]: Keep deployment scope?\ndone: ready\n')
+    backlog = home / 'data/backlog.md'
+    original_backlog = backlog.read_text()
+    backlog.write_text(original_backlog.replace('## Queued\n', '## Queued\n- [ ] hold-extra - Hold choice (kind: captain, hold-kind: captain, hold: choose retained scope)\n  Origin: alpha\n  Decision key: extra\n'))
+    text = check(2, 'same-task and durable waits disappeared', args=('context',))
+    assert 'beta [key=scope]' in text and 'Keep deployment scope?' in text and 'alpha [key=extra]' in text, text
+    review.write_text(json.dumps({'reviewDecision': 'APPROVED'}))
+    text = check(0, 'recovered lookup stayed failed', args=('context',))
+    assert 'beta [key=merge-go]' in text and 'delta [key=merge-go]' in text and 'could not be read' not in text, text
+    backlog.write_text(original_backlog)
+    meta.unlink()
+    for task in ('gamma', 'delta'):
+        (home / f'state/{task}.meta').unlink()
+        (home / f'state/{task}.status').unlink()
+    (home / 'state/beta.status').write_text('done: ready\n')
+    env['INBOX_GH_FAIL_URL'] = bad
+    text = check(2, 'failure-only projection was accepted')
+    assert bad in text and 'OPEN QUESTIONS' not in text and '[key=merge-go]' not in text, text
+    del env['INBOX_GH_FAIL_URL']
+    (home / 'state/beta.meta').unlink()
+    (home / 'state/beta.status').unlink()
+    meta.write_text(original_meta)
+    status.write_text(original_status)
+    for name in ('inbox.json', 'inbox.html'):
+        (home / 'data/lavish/decisions' / name).unlink()
+    print('ok - R1-2: failed PR reads preserve questions/options and unrelated approvals; errors deduplicate and recover')
 
 def reply_paths():
     cards()
@@ -194,7 +346,19 @@ def no_waits():
     print('ok - empty/nonwaiting stops skip snapshots; fresh keyed questions, PRs, local branches, holds and source failures keep canonical enforcement')
 
 selected = os.environ['INBOX_TEST_CASE']
-assert selected in ('all', 'reply-paths', 'large-history', 'no-waits'), selected
+assert selected in ('all', 'reply-paths', 'large-history', 'no-waits', 'pr-review', 'non-github', 'lookup-context'), selected
+if selected in ('all', 'lookup-context'):
+    lookup_context()
+if selected == 'lookup-context':
+    sys.exit(0)
+if selected in ('all', 'non-github'):
+    non_github()
+if selected == 'non-github':
+    sys.exit(0)
+if selected in ('all', 'pr-review'):
+    pr_review()
+if selected == 'pr-review':
+    sys.exit(0)
 if selected in ('all', 'no-waits'):
     no_waits()
 if selected == 'no-waits':

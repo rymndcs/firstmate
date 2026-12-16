@@ -61,10 +61,20 @@ def plain(text):
     return ' '.join(parser.parts)
 
 
+def pr_review_allows_merge(url):
+    if not url.startswith('https://github.com/'):
+        return True
+    result = subprocess.run(['gh', 'pr', 'view', url, '--json', 'reviewDecision'], capture_output=True, text=True)
+    if result.returncode:
+        raise ValueError(result.stderr.strip())
+    return json.loads(result.stdout)['reviewDecision'] in ('APPROVED', '', None)
+
+
 def pending(snapshot):
     records = {row['id']: row for row in snapshot['backlog']['records'] if row.get('structured')}
     waits = {}
     live_tasks = set()
+    pr_reviews = {}
     for task in snapshot['tasks']:
         task_id = task['id']
         row = records.get(task_id, {})
@@ -77,6 +87,15 @@ def pending(snapshot):
         state = task['current_state']['state']
         ready = state == 'done' or (state == 'unknown' and task['paths']['status_log']['last_event']['state'] == 'done')
         if task['kind'] == 'ship' and ready and task.get('yolo') != 'on' and (task['pr']['url'] or task['mode'] == 'local-only'):
+            url = task['pr']['url']
+            if url:
+                if url not in pr_reviews:
+                    try:
+                        pr_reviews[url] = (pr_review_allows_merge(url), '')
+                    except (OSError, ValueError, KeyError, TypeError) as error:
+                        pr_reviews[url] = (False, error_text('PR review decision could not be read for ' + url + ': ' + str(error)))
+                if not pr_reviews[url][0]:
+                    continue
             waits[task_id, 'merge-go'] = {'task': task_id, 'key': 'merge-go', 'summary': (row.get('title') or task_id) + ': ready to land; approval is pending. ' + (task['pr']['url'] or 'Ready local branch.')}
     for row in records.values():
         if not row.get('captain_actionable'):
@@ -87,11 +106,11 @@ def pending(snapshot):
             continue
         key = next((line.removeprefix('Decision key: ').strip() for line in body.splitlines() if line.startswith('Decision key: ')), row['id'])
         waits[origin, key] = {'task': origin, 'key': key, 'summary': row['title'] + ': ' + row['hold_reason']}
-    return list(waits.values())
+    return list(waits.values()), [error for allowed, error in pr_reviews.values() if error]
 
 
 def projection(snapshot, data):
-    waits = pending(snapshot)
+    waits, errors = pending(snapshot)
     inbox = data / 'lavish/decisions'
     try:
         cards = json.loads((inbox / 'inbox.json').read_text())
@@ -106,13 +125,13 @@ def projection(snapshot, data):
                 identity = (project, question.get('id'), question.get('task'), question.get('key') or 'default')
                 if not question.get('answer') and identity[2:] == (wait['task'], wait['key']) and rendered.contains(identity, question):
                     wait['card'] = {'project': project, **question}
-    return waits
+    return waits, errors
 
 
-def context(waits):
-    if not waits:
-        return ''
-    lines = [f'OPEN QUESTIONS AND GO-WAITS ({len(waits)}) - restate every unanswered question and approval wait in each reply to the captain.']
+def context(waits, errors):
+    lines = list(errors)
+    if waits:
+        lines.append(f'OPEN QUESTIONS AND GO-WAITS ({len(waits)}) - restate every unanswered question and approval wait in each reply to the captain.')
     for wait in waits:
         lines.append(f'- {wait["task"]} [key={wait["key"]}]: {wait["summary"]}')
         card = wait['card']
@@ -149,7 +168,7 @@ def may_have_waits(state, data):
 
 def load_waits(state, data):
     if not may_have_waits(state, data):
-        return []
+        return [], []
     result = subprocess.run([str(Path(__file__).with_name('fm-fleet-snapshot.sh')), '--json'], capture_output=True, text=True)
     if result.returncode:
         raise ValueError('pending waits could not be read; restore the fleet view before ending the turn. ' + result.stderr.strip())
@@ -162,20 +181,24 @@ def error_text(error):
 
 def context_for_home(state, data):
     try:
-        return context(load_waits(state, data))
+        return context(*load_waits(state, data))
     except (OSError, ValueError, KeyError, TypeError) as error:
         return error_text(error)
 
 
 def main():
     command, data, state = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
-    waits = load_waits(state, data)
+    waits, errors = load_waits(state, data)
     if command == 'context':
-        text = context(waits)
+        text = context(waits, errors)
         if text:
             print(text)
+        return 2 if errors else 0
+    elif errors:
+        print(context(waits, errors), file=sys.stderr)
+        return 2
     elif any(not wait['card'] for wait in waits):
-        print('TURN CANNOT END YET - a pending question or approval wait has no rendered decision inbox card.\n' + context(waits), file=sys.stderr)
+        print('TURN CANNOT END YET - a pending question or approval wait has no rendered decision inbox card.\n' + context(waits, errors), file=sys.stderr)
         return 2
     return 0
 

@@ -43,18 +43,22 @@ A failed or truncated read cannot release the action.
 ## Pending questions and approval waits
 
 `bin/fm-decision-inbox.sh` is the shared read-only projection for reply context and inbox coverage.
-Its executable header owns commands, paths and identity details.
+Its executable header owns commands, paths and exit behavior.
 Its Python owner also supplies request injection directly, avoiding a second interpreter and repeated checkout admission.
 A fresh conservative scan of metadata, status and backlog markers skips fleet collection only when no wait is possible; candidates still use the canonical fleet snapshot and projection rather than a second work database or cached verdict.
 The shared status fold parses retained history in the current shell, retaining whole-stream semantics without a parser subprocess for each line.
 Open worker decisions preserve their keyed identity.
 Actionable durable holds preserve their originating task and decision key only while their origin is in the metadata-backed task inventory, its backlog record is not Done, and its current state is not failed.
 Shelved and backlog-only holds with no eligible origin stay out of reply context and inbox coverage without changing their stored records.
-A completed ship with yolo off or absent and a recorded PR or a ready local branch is represented by the `merge-go` key until its backlog record is Done.
+A completed ship with yolo off or absent and an eligible recorded PR or a ready local branch is represented by the implicit `merge-go` key until its backlog record is Done.
+For GitHub PRs, eligibility requires `reviewDecision` to be `APPROVED`, empty or null; `REVIEW_REQUIRED` and `CHANGES_REQUESTED` remain reviewer work and create no implicit approval wait.
+The projection reads current GitHub review state once per distinct PR URL per projection.
+Non-GitHub URLs, including GitLab merge requests, and ready local branches retain their existing eligibility without a GitHub lookup.
+An unreadable GitHub review decision suppresses only that PR's implicit wait and names the affected URL in context; every other pending question, its full card options and unrelated approval waits remain present.
 If the worker directory is gone and current state is unknown, a durable done event retains that approval wait.
 Active work takes precedence over that event, and autonomous landing does not create an implicit human approval wait.
 An explicit keyed question still requires inbox coverage in either posture.
-This does not grant merge authority.
+Review eligibility and inbox coverage do not grant merge authority.
 
 Coverage requires both an unanswered record in the decision inbox JSON and a rendered form with the same project, question, task and key in the inbox HTML.
 The rendered form must also contain the current title, context and options.
