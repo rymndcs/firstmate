@@ -276,6 +276,13 @@ ok - retired-recovery
 The reset reporter cases are excluded by `FM_RESET_SKIP_REPORTER=1`; the registered API cases still run.
 This portable result does not refresh the live omp or terminal-backend measurements above.
 
+The current context-transport regressions in `tests/fixtures/omp-reset/regressions.mjs`, run by `tests/fm-omp-reset.test.sh`, exercise registered hooks and the real arm/transition scripts with fake terminal interfaces.
+They cover unchanged visible command input, latest-measurement behavior across deferred calls, strict greater-than-40-percent reset admission, unavailable measurements, live-lock/session binding, sibling-main and subagent isolation, and bounded transport size after native-shaped async-result deliveries.
+The supported primary-session boundary is documented in [configuration](../configuration.md#harness-support).
+
+I retain a pre-existing macOS exception in `tests/fm-omp-watch-transition.test.sh`: the `selected-state-identity` fixture compares literal paths, so `/var` and `/private/var` spellings can bypass its injected identity mismatch and fail its refusal assertion even with the original scripts.
+For local validation I use a temporary copy with only that scenario's recursive invocation omitted; the fixture and assertions remain unchanged, and I report the result as qualified rather than a pass of the complete file.
+
 ## Wedge-alarm channels
 
 The two real notification channels were bounded manually on 2026-07-10 on macOS 26.5.2 with Herdr 0.7.3.
