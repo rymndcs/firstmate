@@ -164,8 +164,9 @@ def analyze(payload):
     if name in ('read', 'readfile') and not any(key in inputs for key in ('offset', 'limit', 'start_line', 'end_line', 'lines')):
         path = inputs.get('file_path', inputs.get('path'))
         if isinstance(path, str):
-            result['reads'] = [{'path': path, 'glob': False}]
-            result['native'] = True
+            raw = path.endswith(':raw')
+            result['reads'] = [{'path': path[:-len(':raw')] if raw else path, 'glob': False}]
+            result['native'] = not raw
     return result
 
 
