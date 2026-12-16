@@ -3423,7 +3423,7 @@ time.sleep = sleep
 sys.addaudithook(audit)
 PYCODE
   python3 - "$ROOT/bin/fm-worktree-cleanup.sh" "$c" <<'PYCODE' || fail 'late-writer cleanup regression failed'
-import json, os, signal, subprocess, sys
+import json, os, re, signal, subprocess, sys
 from pathlib import Path
 
 script, case = sys.argv[1], Path(sys.argv[2])
@@ -3486,6 +3486,7 @@ for denied in (False, True):
             assert helper.returncode == 1, (stdout, stderr)
             assert output.exists(), "cleanup deleted output while the late writer survived"
             assert f"processes survived termination: {late.pid}" in stderr, stderr
+            assert re.search(rf"pid ppid command:.*\b{late.pid}\s+{os.getpid()}\s+\S+ -c import signal", stderr), stderr
             assert late.poll() is None, "denied writer did not survive"
         else:
             assert helper.returncode == 0, f"late writer was never terminated: {stderr}"

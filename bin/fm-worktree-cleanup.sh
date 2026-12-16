@@ -242,8 +242,17 @@ def stop_writers(roots):
             time.sleep(0.05)
     survivors = writers(roots)
     if survivors:
+        pids = ",".join(str(pid) for pid in sorted(survivors))
+        try:
+            details = subprocess.run(["ps", "-ww", "-p", pids, "-o", "pid=,ppid=,args="],
+                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                     text=True, errors="replace").stdout
+        except OSError as exc:
+            details = f"unavailable ({exc})"
         raise OSError("processes survived termination: "
-                      + ", ".join(str(pid) for pid in sorted(survivors)))
+                      + ", ".join(str(pid) for pid in sorted(survivors))
+                      + "; pid ppid command: "
+                      + "; ".join(line.strip() for line in details.splitlines()))
 
 
 def allocated(path):
