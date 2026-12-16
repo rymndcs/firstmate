@@ -3397,6 +3397,112 @@ test_cleanup_stubborn_writer() {
   pass 'a writer that ignores SIGTERM is killed before cleanup'
 }
 
+test_cleanup_late_writer() {
+  local c
+  c=$(cleanup_fixture late-writer)
+  mkdir "$c/clock"
+  cat > "$c/clock/sitecustomize.py" <<'PYCODE'
+import json, os, sys, time
+events = os.fdopen(int(os.environ["CLEANUP_EVENTS_FD"]), "w", buffering=1)
+ticks = os.fdopen(int(os.environ["CLEANUP_TICKS_FD"]))
+now = 0
+def exchange(event):
+    events.write(json.dumps(event) + "\n")
+    response = ticks.readline().strip()
+    if not response:
+        raise RuntimeError("cleanup coordinator disconnected")
+    return response
+def audit(event, args):
+    if event == "os.kill" and exchange(["signal", *args]) == "deny":
+        raise PermissionError("test denied writer termination")
+def sleep(_seconds):
+    global now
+    now += float(exchange(["sleep"]))
+time.monotonic = lambda: now
+time.sleep = sleep
+sys.addaudithook(audit)
+PYCODE
+  python3 - "$ROOT/bin/fm-worktree-cleanup.sh" "$c" <<'PYCODE' || fail 'late-writer cleanup regression failed'
+import json, os, re, signal, subprocess, sys
+from pathlib import Path
+
+script, case = sys.argv[1], Path(sys.argv[2])
+writer = """import signal
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+print('ready', flush=True)
+while True:
+    signal.pause()
+"""
+def start_writer():
+    process = subprocess.Popen([sys.executable, "-c", writer], cwd=case / "wt",
+                               stdout=subprocess.PIPE, text=True)
+    assert process.stdout.readline().strip() == "ready", "writer never armed"
+    process.stdout.close()
+    return process
+
+for denied in (False, True):
+    output = case / "wt" / "old.log"
+    output.write_text("keep until all writers stop\n")
+    initial = start_writer()
+    late = helper = None
+    signals = []
+    event_read, event_write = os.pipe()
+    tick_read, tick_write = os.pipe()
+    env = dict(os.environ, PYTHONPATH=str(case / "clock"),
+               CLEANUP_EVENTS_FD=str(event_write), CLEANUP_TICKS_FD=str(tick_read),
+               FM_WORKTREE_CLEANUP_STOP_GRACE_SECS="30")
+    try:
+        helper = subprocess.Popen([script, "--worktree", str(case / "wt"), ""],
+                                  env=env, pass_fds=(event_write, tick_read),
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        os.close(event_write)
+        os.close(tick_read)
+        with os.fdopen(event_read) as events, os.fdopen(tick_write, "w", buffering=1) as ticks:
+            for line in events:
+                event = json.loads(line)
+                response = "0"
+                if event[0] == "signal":
+                    _, pid, sig = event
+                    signals.append((pid, sig))
+                    if pid == initial.pid and sig == signal.SIGKILL:
+                        assert late is None, "initial writer was signalled twice"
+                        late = start_writer()
+                    elif late is not None and pid == late.pid and sig == signal.SIGKILL and denied:
+                        response = "deny"
+                elif late is None:
+                    response = "30"
+                else:
+                    initial.wait()
+                    if (late.pid, signal.SIGKILL) in signals:
+                        if denied:
+                            response = "30"
+                        else:
+                            late.wait()
+                ticks.write(response + "\n")
+        stdout, stderr = helper.communicate()
+        assert late is not None, "the late writer was never started"
+        assert initial.wait() == -signal.SIGKILL, "initial writer did not stop"
+        if denied:
+            assert helper.returncode == 1, (stdout, stderr)
+            assert output.exists(), "cleanup deleted output while the late writer survived"
+            assert f"processes survived termination: {late.pid}" in stderr, stderr
+            assert re.search(rf"pid ppid command:.*\b{late.pid}\s+{os.getpid()}\s+\S+ -c import signal", stderr), stderr
+            assert late.poll() is None, "denied writer did not survive"
+        else:
+            assert helper.returncode == 0, f"late writer was never terminated: {stderr}"
+            assert late.wait() == -signal.SIGKILL, "late writer was not killed"
+            assert not output.exists(), "cleanup left output after both writers stopped"
+        assert signals.count((late.pid, signal.SIGKILL)) == 1, signals
+    finally:
+        for process in (helper, initial, late):
+            if process is not None:
+                if process.poll() is None:
+                    process.kill()
+                process.wait()
+PYCODE
+  pass 'late writers receive the current signal once, and a surviving writer still refuses cleanup'
+}
+
 test_cleanup_caller_in_worktree() {
   local c
   c=$(cleanup_fixture caller-in-worktree)
@@ -5218,12 +5324,12 @@ if [ "${1:-}" = cleanup ]; then
   if [ "$#" -gt 0 ]; then
     "test_cleanup_$1"
   else
-    for cleanup_case in database_creation database_peer_copies database_peer_diagnostic protection_retry databases database_retry database_replacement database_identity database_failure database_pool database_orca database_missing_tree database_primary outputs keep unlanded symlinks force free leased protected_targets link_cycle reservations unavailable changed_pool lock free_unlanded nested_repository unattributed_target external_links slot_identity hardlinks gate dangling_build scout writers stubborn_writer caller_in_worktree caller_modules caller_modules_pythonpath caller_dir_deleted scan_denied unkillable_writer grace_wait readonly readonly_modes partial_failure recorded_target record_bounds lock_lifetime rust_deps nested_deps recorded_unlinked recorded_parent recorded_protections record_user_temp recorded_writer recorded_writer_protections ignored_only_directory kept_listed_children rails_keys tracked_agent_config tracked_codex_config tracked_dependency_install tracked_nested_project deps_contexts; do "test_cleanup_$cleanup_case"; done
+    for cleanup_case in database_creation database_peer_copies database_peer_diagnostic protection_retry databases database_retry database_replacement database_identity database_failure database_pool database_orca database_missing_tree database_primary outputs keep unlanded symlinks force free leased protected_targets link_cycle reservations unavailable changed_pool lock free_unlanded nested_repository unattributed_target external_links slot_identity hardlinks gate dangling_build scout writers stubborn_writer late_writer caller_in_worktree caller_modules caller_modules_pythonpath caller_dir_deleted scan_denied unkillable_writer grace_wait readonly readonly_modes partial_failure recorded_target record_bounds lock_lifetime rust_deps nested_deps recorded_unlinked recorded_parent recorded_protections record_user_temp recorded_writer recorded_writer_protections ignored_only_directory kept_listed_children rails_keys tracked_agent_config tracked_codex_config tracked_dependency_install tracked_nested_project deps_contexts; do "test_cleanup_$cleanup_case"; done
   fi
   exit 0
 fi
 run_nested_tests
-for cleanup_case in database_creation database_peer_copies database_peer_diagnostic protection_retry databases database_retry database_replacement database_identity database_failure database_pool database_orca database_missing_tree database_primary outputs keep unlanded symlinks force free leased protected_targets link_cycle reservations unavailable changed_pool lock free_unlanded nested_repository unattributed_target external_links slot_identity hardlinks gate dangling_build scout writers stubborn_writer caller_in_worktree caller_modules caller_modules_pythonpath caller_dir_deleted scan_denied unkillable_writer grace_wait readonly readonly_modes partial_failure recorded_target record_bounds lock_lifetime rust_deps nested_deps recorded_unlinked recorded_parent recorded_protections record_user_temp recorded_writer recorded_writer_protections ignored_only_directory kept_listed_children rails_keys tracked_agent_config tracked_codex_config tracked_dependency_install tracked_nested_project deps_contexts; do "test_cleanup_$cleanup_case"; done
+for cleanup_case in database_creation database_peer_copies database_peer_diagnostic protection_retry databases database_retry database_replacement database_identity database_failure database_pool database_orca database_missing_tree database_primary outputs keep unlanded symlinks force free leased protected_targets link_cycle reservations unavailable changed_pool lock free_unlanded nested_repository unattributed_target external_links slot_identity hardlinks gate dangling_build scout writers stubborn_writer late_writer caller_in_worktree caller_modules caller_modules_pythonpath caller_dir_deleted scan_denied unkillable_writer grace_wait readonly readonly_modes partial_failure recorded_target record_bounds lock_lifetime rust_deps nested_deps recorded_unlinked recorded_parent recorded_protections record_user_temp recorded_writer recorded_writer_protections ignored_only_directory kept_listed_children rails_keys tracked_agent_config tracked_codex_config tracked_dependency_install tracked_nested_project deps_contexts; do "test_cleanup_$cleanup_case"; done
 
 test_shared_daemon_restored_after_a_successful_return
 test_landed_task_clears_only_its_gate_backups

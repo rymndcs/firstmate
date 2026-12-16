@@ -35,8 +35,12 @@
 # return terminates) or inside a recorded directory it will remove, never one it
 # keeps, except this process and its callers: SIGTERM, then SIGKILL
 # after FM_WORKTREE_CLEANUP_STOP_GRACE_SECS (default 2, Treehouse's own return
-# grace). It refuses without deleting when it cannot inspect processes or one
-# survives. Teardown calls it only after the landed-work guards passed and while
+# grace). Each bounded phase also attempts its signal once per newly observed
+# writer PID, without extending its deadline.
+# It refuses without deleting when it cannot inspect processes or one survives.
+# Survivor refusals include parent PIDs and full command lines from one ps call
+# when available; failure to launch ps preserves the refusal.
+# Teardown calls it only after the landed-work guards passed and while
 # the slot is still leased, so no writer recreates output and no new task can
 # be handed the slot before cleanup finishes.
 #
@@ -225,18 +229,34 @@ def stop_writers(roots):
         targets = writers(roots)
         if not targets:
             return
-        for pid in targets:
-            try:
-                os.kill(pid, sig)
-            except OSError:
-                pass
+        signalled = set()
         deadline = time.monotonic() + grace
-        while targets & writers(roots) and time.monotonic() < deadline:
+        while targets:
+            for pid in targets - signalled:
+                try:
+                    os.kill(pid, sig)
+                except OSError:
+                    pass
+            signalled.update(targets)
+            targets = writers(roots)
+            if not targets:
+                return
+            if time.monotonic() >= deadline:
+                break
             time.sleep(0.05)
     survivors = writers(roots)
     if survivors:
+        pids = ",".join(str(pid) for pid in sorted(survivors))
+        try:
+            details = subprocess.run(["ps", "-ww", "-p", pids, "-o", "pid=,ppid=,args="],
+                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                     text=True, errors="replace").stdout
+        except OSError as exc:
+            details = f"unavailable ({exc})"
         raise OSError("processes survived termination: "
-                      + ", ".join(str(pid) for pid in sorted(survivors)))
+                      + ", ".join(str(pid) for pid in sorted(survivors))
+                      + "; pid ppid command: "
+                      + "; ".join(line.strip() for line in details.splitlines()))
 
 
 def allocated(path):
