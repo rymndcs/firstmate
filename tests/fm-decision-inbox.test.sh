@@ -29,6 +29,23 @@ shutil.copytree(root / 'bin', home / 'bin')
 (home / 'state/alpha.meta').write_text('project=projects/thanos\nkind=ship\nmode=no-mistakes\nyolo=off\n')
 (home / 'state/alpha.status').write_text('needs-decision [key=scope]: Should I keep A or B?\nworking: unrelated progress\n')
 env = {**os.environ, 'FM_HOME': str(home), 'FM_ROOT_OVERRIDE': str(home), 'FM_STATE_OVERRIDE': str(home / 'state'), 'FM_DATA_OVERRIDE': str(home / 'data')}
+fakebin = tmp / 'fakebin'
+fakebin.mkdir()
+review = tmp / 'review.json'
+review.write_text(json.dumps({'reviewDecision': 'APPROVED'}))
+calls = tmp / 'gh-calls'
+(fakebin / 'gh').write_text('''#!/usr/bin/env python3
+import os
+from pathlib import Path
+import sys
+assert sys.argv[1:] == ['pr', 'view', 'https://github.com/example/app/pull/12', '--json', 'reviewDecision'], sys.argv
+with Path(os.environ['INBOX_GH_CALLS']).open('a') as handle:
+    handle.write('view\\n')
+print(Path(os.environ['INBOX_REVIEW']).read_text())
+sys.exit(int(os.environ.get('INBOX_GH_EXIT', '0')))
+''')
+(fakebin / 'gh').chmod(0o755)
+env.update(PATH=str(fakebin) + os.pathsep + env['PATH'], INBOX_REVIEW=str(review), INBOX_GH_CALLS=str(calls))
 
 def run(script='fm-decision-inbox.sh', args=('guard',), stdin=''):
     return subprocess.run(['bash', str(home / 'bin' / script), *args], input=stdin, text=True, env=env, capture_output=True)
@@ -44,6 +61,33 @@ def cards(key='scope', answered=False, rendered=True, stale=False):
     meta = html.escape(json.dumps({'project': 'Thanos', 'question': 'Q1', 'task': 'alpha', 'key': key}), quote=True)
     body = 'Old question' if stale else question['title'] + question['context'] + ''.join(o['value'] + o['label'] + o['detail'] for o in question['options'])
     (home / 'data/lavish/decisions/inbox.html').write_text(f'<form class="decision" data-meta="{meta}">{body}</form>' if rendered else '<main>No open questions.</main>')
+
+def pr_review():
+    meta, status = home / 'state/alpha.meta', home / 'state/alpha.status'
+    original_meta, original_status = meta.read_text(), status.read_text()
+    meta.write_text(original_meta + 'pr=https://github.com/example/app/pull/12\n')
+    status.write_text('done: PR checks green\n')
+    (home / 'state/beta.meta').write_text(meta.read_text())
+    (home / 'state/beta.status').write_text(status.read_text())
+    for decision in ('REVIEW_REQUIRED', 'CHANGES_REQUESTED', 'APPROVED', '', None):
+        review.write_text(json.dumps({'reviewDecision': decision}))
+        eligible = decision in ('APPROVED', '', None)
+        for command in ('guard', 'context'):
+            before = calls.read_text() if calls.exists() else ''
+            result = run(args=(command,))
+            expected = 2 if eligible and command == 'guard' else 0
+            assert result.returncode == expected, (decision, command, result.returncode, result.stdout, result.stderr)
+            assert ('merge-go' in result.stdout + result.stderr) == eligible, (decision, command, result.stdout, result.stderr)
+            assert calls.read_text() == before + 'view\n', 'ready PR did not use exactly one review lookup'
+    env['INBOX_GH_EXIT'] = '1'
+    assert 'DECISION INBOX' in check(2, 'a failed review lookup was accepted')
+    del env['INBOX_GH_EXIT']
+    (home / 'state/beta.meta').unlink()
+    (home / 'state/beta.status').unlink()
+    meta.write_text(original_meta)
+    status.write_text(original_status)
+    review.write_text(json.dumps({'reviewDecision': 'APPROVED'}))
+    print('ok - ready PRs wait for team approval before merge-go; approved and review-free PRs retain guard and reply coverage')
 
 def reply_paths():
     cards()
@@ -194,7 +238,11 @@ def no_waits():
     print('ok - empty/nonwaiting stops skip snapshots; fresh keyed questions, PRs, local branches, holds and source failures keep canonical enforcement')
 
 selected = os.environ['INBOX_TEST_CASE']
-assert selected in ('all', 'reply-paths', 'large-history', 'no-waits'), selected
+assert selected in ('all', 'reply-paths', 'large-history', 'no-waits', 'pr-review'), selected
+if selected in ('all', 'pr-review'):
+    pr_review()
+if selected == 'pr-review':
+    sys.exit(0)
 if selected in ('all', 'no-waits'):
     no_waits()
 if selected == 'no-waits':

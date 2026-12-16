@@ -61,10 +61,18 @@ def plain(text):
     return ' '.join(parser.parts)
 
 
+def pr_review_allows_merge(url):
+    result = subprocess.run(['gh', 'pr', 'view', url, '--json', 'reviewDecision'], capture_output=True, text=True)
+    if result.returncode:
+        raise ValueError('PR review decision could not be read for ' + url + ': ' + result.stderr.strip())
+    return json.loads(result.stdout)['reviewDecision'] in ('APPROVED', '', None)
+
+
 def pending(snapshot):
     records = {row['id']: row for row in snapshot['backlog']['records'] if row.get('structured')}
     waits = {}
     live_tasks = set()
+    pr_reviews = {}
     for task in snapshot['tasks']:
         task_id = task['id']
         row = records.get(task_id, {})
@@ -77,6 +85,12 @@ def pending(snapshot):
         state = task['current_state']['state']
         ready = state == 'done' or (state == 'unknown' and task['paths']['status_log']['last_event']['state'] == 'done')
         if task['kind'] == 'ship' and ready and task.get('yolo') != 'on' and (task['pr']['url'] or task['mode'] == 'local-only'):
+            url = task['pr']['url']
+            if url:
+                if url not in pr_reviews:
+                    pr_reviews[url] = pr_review_allows_merge(url)
+                if not pr_reviews[url]:
+                    continue
             waits[task_id, 'merge-go'] = {'task': task_id, 'key': 'merge-go', 'summary': (row.get('title') or task_id) + ': ready to land; approval is pending. ' + (task['pr']['url'] or 'Ready local branch.')}
     for row in records.values():
         if not row.get('captain_actionable'):
