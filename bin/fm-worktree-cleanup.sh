@@ -225,13 +225,20 @@ def stop_writers(roots):
         targets = writers(roots)
         if not targets:
             return
-        for pid in targets:
-            try:
-                os.kill(pid, sig)
-            except OSError:
-                pass
+        signalled = set()
         deadline = time.monotonic() + grace
-        while targets & writers(roots) and time.monotonic() < deadline:
+        while targets:
+            for pid in targets - signalled:
+                try:
+                    os.kill(pid, sig)
+                except OSError:
+                    pass
+            signalled.update(targets)
+            targets = writers(roots)
+            if not targets:
+                return
+            if time.monotonic() >= deadline:
+                break
             time.sleep(0.05)
     survivors = writers(roots)
     if survivors:
