@@ -217,7 +217,7 @@ nm_gate_status() {
   [ -n "$row" ] && { row=${row#*|}; printf '%s' "${row%%|*}"; }
 }
 nm_has_gate() {
-  printf '%s\n' "$RUN_OUT" | grep -Eq '^[[:space:]]*gate:[[:space:]]*'
+  printf '%s\n' "$RUN_OUT" | grep -E '^[[:space:]]*gate:[[:space:]]*' >/dev/null
 }
 nm_gate_line_name() {
   local gate step
@@ -491,7 +491,7 @@ if [ "$HAVE_RUN" = 1 ]; then
       RUN_DETAIL="parked at $gate"
       fcount=$(nm_gate_findings_count)
       [ -n "$fcount" ] && RUN_DETAIL="$RUN_DETAIL: $fcount finding(s)"
-      if printf '%s\n' "$RUN_OUT" | grep -q 'ask-user'; then
+      if printf '%s\n' "$RUN_OUT" | grep 'ask-user' >/dev/null; then
         RUN_DETAIL="$RUN_DETAIL (ask-user: authority decision)"
       fi
     else

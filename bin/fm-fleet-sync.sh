@@ -138,7 +138,7 @@ first_line() {
 # path can appear anywhere in the message (git prefixes it with the failed ref op,
 # e.g. "could not delete reference ...:"). Other "File exists" errors must not match.
 is_packed_refs_lock_error() {
-  printf '%s\n' "$1" | grep -Eq "Unable to create ['\"].*packed-refs\\.lock['\"]: File exists"
+  printf '%s\n' "$1" | grep -E "Unable to create ['\"].*packed-refs\\.lock['\"]: File exists" >/dev/null
 }
 
 # Absolute path to $PROJ's packed-refs.lock, or empty when it cannot be resolved.
@@ -241,7 +241,7 @@ prune_gone_branches() {
     [ "$track" = "[gone]" ] || continue
     [ -n "$branch" ] || continue
     [ "$branch" != "$current" ] || continue
-    if printf '%s\n' "$worktree_branches" | grep -Fxq -- "$branch"; then
+    if printf '%s\n' "$worktree_branches" | grep -Fx -- "$branch" >/dev/null; then
       continue
     fi
     if git -C "$PROJ" branch -D -- "$branch" >/dev/null 2>&1; then

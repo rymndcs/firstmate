@@ -44,6 +44,9 @@ fake_screen() {
       printf 'shell starting\n$ \n'
       ;;
   esac
+  if [ "${FM_FAKE_KIMI_LARGE_SCREEN:-0}" = 1 ]; then
+    awk 'BEGIN {for (i=0;i<8192;i++) print "ordinary screen output padding"}'
+  fi
 }
 fake_cursor_y() {
   case "$state" in
@@ -185,12 +188,13 @@ test_kimi_launch_then_send_is_verified() {
   rm -rf "$task_tmp"
   rec=$(make_spawn_case success "$id")
   read_spawn_record "$rec"
-  out=$(FM_FAKE_KIMI_SWALLOW_FIRST=yes FM_TEST_CAPTAIN_PICK=kimi/kimi-code/k3 run_spawn \
+  out=$(trap '' PIPE; FM_FAKE_KIMI_LARGE_SCREEN=1 FM_FAKE_KIMI_SWALLOW_FIRST=yes FM_TEST_CAPTAIN_PICK=kimi/kimi-code/k3 run_spawn \
     "$CASE_DIR" "$HOME_DIR" "$PROJ_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id" \
     --model kimi-code/k3 --effort high)
   rc=$?
   expect_code 0 "$rc" "verified kimi launch-then-send should succeed"
   assert_contains "$out" "spawned $id harness=kimi" "kimi spawn did not report success"
+  assert_not_contains "$out" 'Broken pipe' 'large Kimi capture printed a pipe error'
 
   launch=$(cat "$CASE_DIR/launch.log")
   [ "$launch" = "'$FAKEBIN_DIR/kimi' --model 'kimi-code/k3' --auto" ] \

@@ -252,7 +252,7 @@ fm_afk_launch_terminal_absent() {  # <backend> <target>
       out=$(tmux has-session -t "$target" 2>&1)
       result=$?
       [ "$result" -eq 1 ] || return 1
-      printf '%s' "$out" | grep -Eq "can't find session"
+      printf '%s' "$out" | grep -E "can't find session" >/dev/null
       ;;
     none)
       return 0

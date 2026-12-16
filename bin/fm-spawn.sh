@@ -2076,14 +2076,14 @@ kimi_capture() {
 
 kimi_capture_has_empty_composer() {  # <plain-pane-capture>
   printf '%s\n' "$1" \
-    | grep -Eq '^[[:space:]]*(│|┃|\|)[[:space:]]*>[[:space:]]*(│|┃|\|)[[:space:]]*$'
+    | grep -E '^[[:space:]]*(│|┃|\|)[[:space:]]*>[[:space:]]*(│|┃|\|)[[:space:]]*$' >/dev/null
 }
 
 kimi_wait_for_ready() {
   local pane i=0 max=${FM_KIMI_READY_POLLS:-60} interval=${FM_KIMI_POLL_INTERVAL:-0.5}
   while [ "$i" -lt "$max" ]; do
     pane=$(kimi_capture)
-    if printf '%s\n' "$pane" | grep -Fq 'Welcome to Kimi Code!' \
+    if printf '%s\n' "$pane" | grep -F 'Welcome to Kimi Code!' >/dev/null \
        || kimi_capture_has_empty_composer "$pane"; then
       return 0
     fi
@@ -2096,10 +2096,10 @@ kimi_wait_for_ready() {
 kimi_delivery_is_confirmed() {  # <plain-pane-capture>
   local pane=$1
   kimi_capture_has_empty_composer "$pane" || return 1
-  if { printf '%s\n' "$pane" | grep -Fq '✨' \
-       && printf '%s\n' "$pane" | grep -Fq 'Read the brief at'; } \
+  if { printf '%s\n' "$pane" | grep -F '✨' >/dev/null \
+       && printf '%s\n' "$pane" | grep -F 'Read the brief at' >/dev/null; } \
      || printf '%s\n' "$pane" \
-       | grep -qiE 'context:[[:space:]]*(0\.[0-9]*[1-9][0-9]*|[1-9][0-9]*([.][0-9]+)?)[[:space:]]*%'; then
+       | grep -iE 'context:[[:space:]]*(0\.[0-9]*[1-9][0-9]*|[1-9][0-9]*([.][0-9]+)?)[[:space:]]*%' >/dev/null; then
     return 0
   fi
   return 1

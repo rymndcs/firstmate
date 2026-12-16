@@ -559,6 +559,17 @@ function registerRulesRead(pi: ExtensionAPI) {
 }
 
 export default function (pi: ExtensionAPI) {
+  pi.on("tool_call", (_event, ctx) => {
+    if (!isMainAgent(ctx) || lockOwnership() === "other") return;
+    mkdirSync(state, { recursive: true });
+    const file = `${state}/.omp-context-percent`;
+    const temporary = `${file}.${randomUUID()}`;
+    writeFileSync(temporary, JSON.stringify({
+      session: ctx?.sessionManager?.getSessionId?.() ?? "", pid: process.pid,
+      percent: ctx?.getContextUsage?.()?.percent ?? null, timestamp: Date.now(),
+    }) + "\n", { mode: 0o600, flag: "wx" });
+    renameSync(temporary, file);
+  });
   registerRequestTracking(pi);
   registerRulesRead(pi);
   const reset = registerWatchReset(pi, root, fmHome, state);
@@ -597,8 +608,7 @@ export default function (pi: ExtensionAPI) {
     if (armResult.code === 2) {
       return { block: true, reason: armResult.stderr.trim() || "denied by the watcher-arm PreToolUse seatbelt" };
     }
-    const percent = JSON.stringify(ctx?.getContextUsage?.()?.percent ?? null);
-    return { input: { ...event.input, command: `export FM_OMP_CONTEXT_PERCENT='${percent}';\n${command}` } };
+    return { input: event.input };
   });
 
   // omp fires session_stop only for the main session, awaits it before the turn

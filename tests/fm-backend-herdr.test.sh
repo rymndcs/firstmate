@@ -187,6 +187,29 @@ herdr_env() {  # <name>
 
 # --- version_check / tool_check ----------------------------------------------
 
+test_events_capable_large_schema_is_silent() {
+  local dir fb first second expected rc
+  dir="$TMP_ROOT/events-large-schema"
+  mkdir -p "$dir/responses"
+  fb=$(make_herdr_fakebin "$dir")
+  for first in events.subscribe unrelated; do
+    for second in pane.agent_status_changed unrelated; do
+      printf '{"client":{"protocol":16}}\n' > "$dir/responses/1.out"
+      { printf '%s\n%s\n' "$first" "$second"; awk 'BEGIN {for (i=0;i<32768;i++) print "schema padding with no capability names"}'; } > "$dir/responses/2.out"
+      printf '0\n' > "$dir/responses/.count"
+      expected=1
+      [ "$first:$second" != events.subscribe:pane.agent_status_changed ] || expected=0
+      rc=0
+      PATH="$fb:$PATH" FM_HERDR_LOG="$dir/log" FM_HERDR_RESPONSES="$dir/responses" FM_HERDR_SCRIPT_STATUS=1 \
+        bash -c 'trap "" PIPE; . "$0/bin/backends/herdr.sh"; unset FM_BACKEND_HERDR_EVENTS_FORCE; fm_backend_herdr_events_capable default' "$ROOT" > "$dir/out" 2> "$dir/err" || rc=$?
+      expect_code "$expected" "$rc" 'large-schema capability result'
+      [ ! -s "$dir/out" ] || fail 'capability probe printed stdout'
+      [ ! -s "$dir/err" ] || fail "capability probe printed stderr: $(cat "$dir/err")"
+    done
+  done
+  pass 'large Herdr schemas preserve capability results without pipe errors'
+}
+
 test_version_check_accepts_current_protocol() {
   local dir log resp fb status
   dir="$TMP_ROOT/version-ok"; mkdir -p "$dir/responses"; log="$dir/log"; resp="$dir/responses"; : > "$log"
@@ -4139,6 +4162,12 @@ test_wait_transition_clean_timeout_returns_1() {
 # shellcheck source=bin/fm-backend.sh
 . "$ROOT/bin/fm-backend.sh"
 
+if [ "${FM_HERDR_TEST_CASE:-}" = events-capable ]; then
+  test_events_capable_large_schema_is_silent
+  exit
+fi
+
+test_events_capable_large_schema_is_silent
 test_version_check_accepts_current_protocol
 test_version_check_refuses_old_protocol
 test_version_check_refuses_missing_herdr

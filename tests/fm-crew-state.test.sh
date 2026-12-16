@@ -399,13 +399,15 @@ test_genuine_parked_not_superseded() {
   make_fakebin "$d" >/dev/null
   fm_write_meta "$d/state/feat-c.meta" "window=fm:fm-feat-c" "worktree=$d/wt" "kind=ship"
   printf 'needs-decision: review gate\n' > "$d/state/feat-c.status"
-  FM_FAKE_AXI_STATUS="$(run_parked fm/feat-c)"
-  local out; out=$(run_crew_state "$d" feat-c)
+  FM_FAKE_AXI_STATUS="$(run_parked fm/feat-c)
+$(awk 'BEGIN {for (i=0;i<8192;i++) print "padding"}')"
+  local out; out=$(trap '' PIPE; run_crew_state "$d" feat-c 2> "$d/err")
   assert_contains "$out" "state: parked" "genuine parked run -> parked"
   assert_contains "$out" "source: run-step" "parked -> run-step source"
   assert_contains "$out" "2 finding(s)" "parked includes gate finding count"
   assert_contains "$out" "ask-user" "parked surfaces ask-user finding"
   assert_not_contains "$out" "superseded" "agreeing parked+needs-decision not flagged stale"
+  [ ! -s "$d/err" ] || fail "large review output printed stderr: $(cat "$d/err")"
   pass "genuine parked run is not flagged superseded"
 }
 

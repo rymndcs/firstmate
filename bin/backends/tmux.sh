@@ -269,7 +269,7 @@ fm_backend_tmux_agent_state() {  # <target>
     esac
     return 0
   fi
-  if ! printf '%s\n' "$windows" | grep -Fqx "$window"; then
+  if ! printf '%s\n' "$windows" | grep -Fx "$window" >/dev/null; then
     printf 'missing'
     return 0
   fi

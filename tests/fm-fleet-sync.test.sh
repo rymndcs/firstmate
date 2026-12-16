@@ -184,6 +184,7 @@ if [ "$is_fetch" = 1 ]; then
   if [ "$n" -eq 1 ]; then
     lock="$dir/.git/packed-refs.lock"
     echo "error: could not delete reference refs/remotes/origin/feature: Unable to create '$lock': File exists." >&2
+    awk 'BEGIN {for (i=0;i<8192;i++) print "git diagnostic padding"}' >&2
     rm -f "$lock"
     exit 1
   fi
@@ -580,13 +581,15 @@ test_transient_packed_refs_lock_self_clears() {
   out="$home/out-locktrans"; err="$home/err-locktrans"
 
   set +e
+  ( trap '' PIPE
   GIT_FETCH_COUNTER="$counter" \
   FM_FLEET_SYNC_PACKED_REFS_LOCK_RETRIES=3 \
   FM_FLEET_SYNC_PACKED_REFS_LOCK_RETRY_WAIT_SECS=0 \
-    run_sync_guarded "$home" "$fakebin" "$out" "$err" locktrans
+    run_sync_guarded "$home" "$fakebin" "$out" "$err" locktrans )
   set -e
 
   assert_grep "cleared on its own" "$err" "transient lock: guard did not report the self-clear"
+  assert_no_grep 'Broken pipe' "$err" 'large git diagnostic printed a pipe error'
   assert_no_grep "removed provably-stale packed-refs lock" "$err" \
     "transient lock: guard force-removed a lock that only needed patience"
   assert_contains "$(cat "$out")" "locktrans: synced" "transient lock: clone did not sync after self-clear"
