@@ -346,6 +346,7 @@ jobs:
 
   macos-stock-bash:
     name: Stock macOS Bash snapshot compatibility
+    if: github.repository == 'kunchenguid/firstmate'
     runs-on: macos-latest
     timeout-minutes: 10
     steps:
