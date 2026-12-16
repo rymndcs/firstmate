@@ -35,8 +35,12 @@
 # return terminates) or inside a recorded directory it will remove, never one it
 # keeps, except this process and its callers: SIGTERM, then SIGKILL
 # after FM_WORKTREE_CLEANUP_STOP_GRACE_SECS (default 2, Treehouse's own return
-# grace). It refuses without deleting when it cannot inspect processes or one
-# survives. Teardown calls it only after the landed-work guards passed and while
+# grace). Each bounded phase also attempts its signal once per newly observed
+# writer PID, without extending its deadline.
+# It refuses without deleting when it cannot inspect processes or one survives.
+# Survivor refusals include parent PIDs and full command lines from one ps call
+# when available; failure to launch ps preserves the refusal.
+# Teardown calls it only after the landed-work guards passed and while
 # the slot is still leased, so no writer recreates output and no new task can
 # be handed the slot before cleanup finishes.
 #
