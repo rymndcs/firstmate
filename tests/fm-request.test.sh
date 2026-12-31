@@ -680,6 +680,94 @@ JS
   pass 'omp extension: typed, queued, slash, command-line and dialog input tracked; every loop end checked'
 }
 
+test_omp_checks_the_inbox_once_per_turn_end() {
+  make_home omp-once
+  mkdir -p "$HOME_DIR/.omp/extensions"
+  cp "$ROOT/.omp/extensions/fm-primary-omp.ts" "$HOME_DIR/.omp/extensions/"
+  cat > "$HOME_DIR/bin/fm-decision-inbox.sh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$1" >> "$FM_HOME/inbox-checks"
+[ -e "$FM_HOME/missing-card" ] || exit 0
+echo 'Missing inbox card' >&2
+exit 2
+SH
+  cat > "$HOME_DIR/bin/fm-turnend-guard.sh" <<'SH'
+#!/usr/bin/env bash
+"${0%/*}/fm-decision-inbox.sh" guard
+[ ! -e "$FM_HOME/killed" ] || kill -9 $$
+[ ! -p "$FM_HOME/held" ] || read -r _ < "$FM_HOME/held"
+[ ! -e "$FM_HOME/broken" ] || exit 1
+SH
+  mkfifo "$HOME_DIR/held.pipe"
+  OUT=$(cd "$HOME_DIR" && FM_HOME="$HOME_DIR" node --experimental-strip-types --no-warnings --input-type=module 2>&1 <<'JS'
+import { execFileSync } from "node:child_process";
+import { chmodSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+const home = process.env.FM_HOME;
+const handlers = new Map(), sent = [];
+const schema = new Proxy(() => schema, { get: () => schema });
+(await import(`${home}/.omp/extensions/fm-primary-omp.ts`)).default({
+  zod: schema, registerTool() {}, registerCommand() {},
+  on(event, handler) { handlers.set(event, [...(handlers.get(event) ?? []), handler]); },
+  sendMessage(message) { sent.push(message); },
+});
+const ctx = { agent: { kind: "main" }, mode: "rpc", hasPendingMessages: () => false, ui: { notify() {} } };
+const emit = async (event, data = {}, from = ctx) => { for (const handler of handlers.get(event) ?? []) await handler(data, from); };
+const answer = { role: "assistant", stopReason: "stop", content: [] };
+const log = `${home}/inbox-checks`;
+const checks = async (...events) => {
+  rmSync(log, { force: true });
+  for (const [event, data, from] of events) await emit(event, data, from);
+  return existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").length : 0;
+};
+const start = ["agent_start"], stop = ["session_stop", { stop_hook_active: false, last_assistant_message: answer }];
+const end = ["agent_end", { messages: [answer] }];
+const waiting = ["agent_end", { messages: [answer], willContinue: true, awaitingAsyncWork: true }];
+const expect = async (count, why, ...events) => {
+  const got = await checks(...events);
+  if (got !== count) throw new Error(`${why}: ${got} inbox checks instead of ${count}`);
+};
+await expect(1, "one finished turn", start, stop, end);
+await expect(1, "a turn ending beside a running job", start, waiting);
+await expect(1, "a subagent starting after the stop check", start, stop, ["agent_start", {}, { ...ctx, agent: { kind: "sub" } }], end);
+await expect(2, "a loop that started after the stop check", start, stop, start, waiting);
+await expect(2, "a second end after the stop check was used", start, stop, end, end);
+const failedStop = ["session_stop", { stop_hook_active: false, last_assistant_message: { ...answer, stopReason: "error" } }];
+await expect(2, "a stop after a failed turn, which skips the inbox", start, failedStop, end);
+writeFileSync(`${home}/killed`, "");
+await expect(2, "a stop check that was killed", start, stop, end);
+rmSync(`${home}/killed`);
+writeFileSync(`${home}/broken`, "");
+await expect(2, "a stop check that failed", start, stop, end);
+rmSync(`${home}/broken`);
+chmodSync(`${home}/bin/fm-turnend-guard.sh`, 0o644);
+await expect(1, "a stop check that could not start", start, stop, end);
+chmodSync(`${home}/bin/fm-turnend-guard.sh`, 0o755);
+writeFileSync(`${home}/missing-card`, "");
+if (sent.length) throw new Error("a covered turn was refused");
+await expect(1, "a new question beside a running job", start, waiting);
+if (!sent.some(message => message.content.includes("Missing inbox card"))) throw new Error("a missing card did not refuse the turn end");
+rmSync(`${home}/missing-card`);
+renameSync(`${home}/held.pipe`, `${home}/held`);
+await emit(...start);
+const abandoned = emit(...stop);
+await emit("agent_end", { messages: [{ ...answer, stopReason: "aborted" }] });
+await emit(...start);
+writeFileSync(`${home}/held`, "go\n");
+await abandoned;
+await expect(1, "a loop that started before an abandoned stop check finished", waiting);
+rmSync(`${home}/held`);
+await emit(...start);
+await emit(...stop);
+execFileSync(`${home}/bin/fm-request.sh`, ["capture"], { input: "Typed during the stop check" });
+sent.length = 0;
+await expect(0, "a request refusal after a clean stop check", end);
+if (!sent.some(message => message.content.includes("Typed during the stop check"))) throw new Error("a message typed during the stop check did not refuse the turn end");
+JS
+  ); STATUS=$?
+  [ "$STATUS" = 0 ] && [ -z "$OUT" ] || fail "omp inbox checks: $OUT"
+  pass 'omp extension: one inbox check per turn end, repeated whenever the stop check did not cover it, and requests always checked'
+}
+
 test_session_start_leads_with_requests() {
   local i
   make_home session
@@ -768,6 +856,7 @@ test_arm_registers_a_runnable_check
 test_claude_prompt_hook_captures_and_injects
 test_open_request_needs_supervision
 test_omp_extension_tracks_every_captain_input
+test_omp_checks_the_inbox_once_per_turn_end
 test_pr_poll_owners_use_watcher_authentication
 test_x_poll_owners_use_watcher_authentication
 test_session_start_leads_with_requests

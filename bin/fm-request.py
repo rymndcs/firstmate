@@ -374,7 +374,7 @@ def main(command, *args):
         if len(args) != 1:
             raise Refused('inject needs a delivery id')
         inbox = runpy.run_path(str(BIN / 'fm-decision-inbox.py'))
-        decisions = inbox['context_for_home'](STATE, DATA)
+        decisions = inbox['context_for_home'](DATA)
         parts = [requests_text(open_requests(ledger, record=True)), messages_text(ledger), decisions]
         print('\n'.join([args[0], *filter(None, parts)]) if any(parts) else args[0] + '\nNo open captain requests.')
     elif command == 'delivered':

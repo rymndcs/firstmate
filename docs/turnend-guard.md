@@ -26,6 +26,9 @@ A request or inbox refusal never uses up the turn's supervision refusal.
 A captain hold does not waive it, because classifying a message starts no work.
 An unusable request ledger emits a `CAPTAIN REQUEST TRACKING IS OFF` warning and permits the inbox check to run.
 omp skips `session_stop` while any async job runs, including a healthy watcher, so its extension also runs the check on every `agent_end` and starts a follow-up turn on refusal.
+When `session_stop` did run, `agent_end` follows it for the same loop, so the extension repeats only the request check there, unless the guard refused, failed, was killed, was told to skip the inbox or was abandoned before that loop ended.
+A worker question that lands after that check has read the worker, such as one asked two seconds before a five-second check finishes, does not refuse this turn end.
+The next prompt or turn end reads the records again and finds it.
 The check never continues a turn the captain interrupts or the provider fails; its messages stay unclassified and the next working turn is refused.
 After a failed turn the omp extension passes `--turn-failed`, which skips the inbox and request checks, so the supervision check still refuses once.
 Capture and request enforcement run only in the main primary checkout, excluding secondmate homes and child task worktrees; inbox and supervision checks use the broader primary scope below.
@@ -55,7 +58,7 @@ A fresh leftover beacon blocks when the lock is missing, dead, or identity-misma
 
 `FM_STATE_OVERRIDE` wins over `FM_HOME/state`, and `FM_HOME` wins over repository-root `state/`.
 `FM_GUARD_GRACE` controls beacon freshness and defaults to 300 seconds.
-If `jq` is missing or hook stdin is empty, the supervision check allows the stop because it cannot safely read loop-guard fields; the request and inbox checks have already run.
+After the request and inbox checks permit continuation, the supervision check allows the stop when `jq` is missing or hook stdin is empty because it cannot safely read loop-guard fields.
 
 ## Harness integrations
 

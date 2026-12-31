@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Pending decisions and approval waits, projected from the canonical fleet view.
+# Pending decisions and approval waits, projected from
+# bin/fm-fleet-snapshot.sh --pending-waits.
 # Usage: fm-decision-inbox.sh context|guard
 # context lists every pending wait and the full card options for reply injection.
 # context exits 2 if review state or pending waits could not be read.
@@ -23,4 +24,4 @@ case "${1:-}" in
   context|guard) ;;
   *) echo 'usage: fm-decision-inbox.sh context|guard' >&2; exit 2 ;;
 esac
-exec python3 -I "$SCRIPT_DIR/fm-decision-inbox.py" "$1" "$DATA" "$STATE"
+exec python3 -I "$SCRIPT_DIR/fm-decision-inbox.py" "$1" "$DATA"
