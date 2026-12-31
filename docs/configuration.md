@@ -352,7 +352,7 @@ A limit of 3 workers is a limit on workers, not a limit on agents or processes.
 It holds everything private about the tracker, including its login and whose tickets pass; nothing tracked here names either.
 An absent file means no check.
 `bin/fm-ticket-owner-check.sh --help` owns how the file is called and what its exit codes mean, and [ticket-owner-guard.md](ticket-owner-guard.md) owns where it is asked.
-Keep it fast, and give its own network reads a deadline below 20 seconds, because replies wait for it.
+Keep it fast, because replies wait for it, and end its own network reads before the time limit that the help names, so that its refusal can say what failed.
 Secondmate homes do not inherit this file.
 
 ## Ship review step (config/ship-review.md / config/ship-review-gate)

@@ -64,6 +64,9 @@ test_only_a_clean_pass_allows() {
   run "$CHECK" work t-9-build
   expect_code 2 "$STATUS" 'a refusing check must refuse'
   assert_contains "$OUT" "$REFUSED" 'the refusal lost the ticket and its assignee'
+  printf '#!/usr/bin/env bash\ncat >/dev/null\n' | stand_in
+  OUT=$(echo 'next task' | { in_home "$CHECK" work t-1-build; cat; })
+  [ "$OUT" = 'next task' ] || fail 'the check read the input of whoever briefs or spawns'
   # shellcheck disable=SC2016 # The stand-in's own shell expands $$.
   for body in 'exit 1' 'exit 3' 'kill -9 $$'; do
     printf '#!/usr/bin/env bash\n%s\n' "$body" | stand_in
@@ -82,6 +85,15 @@ test_only_a_clean_pass_allows() {
   run "$CHECK" work t-1-build
   expect_code 2 "$STATUS" 'a check that is a broken link must refuse'
   pass 'ticket owner check: anything but a clean pass refuses with a reason'
+}
+
+test_a_check_that_never_ends_is_refused() {
+  make_home hanging
+  printf '#!/usr/bin/env bash\nsleep 20 & wait\n' | stand_in
+  FM_TICKET_OWNER_CHECK_SECONDS=1 run "$CHECK" work t-1-build
+  expect_code 2 "$STATUS" 'a check that never ends was waited for'
+  assert_contains "$OUT" '1 second' 'the refusal did not say that the check ran out of time'
+  pass 'ticket owner check: a check that never ends is refused at the time limit'
 }
 
 test_brief_refuses_before_it_creates_anything() {
@@ -129,6 +141,10 @@ test_spawn_refuses_before_it_creates_anything() {
   mv "$HOME_DIR/config/ticket-owner-check" "$TMP_ROOT/spawn-config/"
   FM_CONFIG_OVERRIDE="$TMP_ROOT/spawn-config" run "$HOME_DIR/bin/fm-spawn.sh" t-9-build projects/sample "${ship[@]}"
   assert_contains "$OUT" "$REFUSED" 'a spawn did not read the check from the moved config directory'
+  : > "$CALLS"
+  FM_CONFIG_OVERRIDE="$TMP_ROOT/spawn-config" run "$HOME_DIR/bin/fm-spawn.sh" t-9-mate --secondmate --harness claude
+  assert_contains "$OUT" 'no firstmate home supplied' 'the secondmate launch did not get as far as its home'
+  [ ! -s "$CALLS" ] || fail 'a secondmate launch was checked as a ticket'
   pass 'fm-spawn: refuses a refused ticket or branch before creating anything'
 }
 
@@ -169,6 +185,17 @@ test_stop_refuses_an_offer_three_times_at_most() {
   stop 'Start T-9?' --claude --turn-failed
   expect_code 0 "$STATUS" 'a failed turn was refused for its reply'
   pass 'turn-end guard: refuses an offer, at most three times in a row, then says so'
+}
+
+test_stop_release_warns_hosts_without_a_system_message() {
+  make_home plain-stop
+  echo 3 > "$HOME_DIR/state/.ticket-owner-refusals"
+  OUT=$(payload 'Start T-9?' | in_home "$HOME_DIR/bin/fm-turnend-guard.sh" 2>"$TMP_ROOT/release")
+  STATUS=$?
+  expect_code 0 "$STATUS" 'the fourth refusal still held the turn'
+  [ -z "$OUT" ] || fail "a host without system messages was sent one: $OUT"
+  assert_contains "$(cat "$TMP_ROOT/release")" "$REFUSED" 'the released reply lost its warning'
+  pass 'turn-end guard: a released reply warns on stderr for Codex and Grok'
 }
 
 test_stop_refusal_keeps_the_supervision_refusal() {
@@ -265,6 +292,34 @@ test_claude_shows_a_reply_that_cannot_be_corrected() {
   pass 'Claude display: a reply refused three times is shown, with the warning at the turn end'
 }
 
+test_claude_asks_once_for_text_hidden_during_the_turn() {
+  local batch
+  make_home hidden
+  show before 0 'Hello.'
+  stop 'Start T-9?' --claude
+  assert_contains "$OUT" "$REFUSED" 'clean text earlier in the turn took the reason away'
+  show middle 0 'Start T-9?'
+  assert_contains "$OUT" "$REFUSED" 'the offer before a tool call was shown'
+  show end 0 'T-1 is done.'
+  stop 'T-1 is done.' --claude
+  expect_code 2 "$STATUS" 'text hidden before a tool call was never asked for again'
+  assert_contains "$OUT" "$REFUSED" 'the request for the hidden text lost its reason'
+  for batch in 0 1 2 3 4 5 6 7 8 9 10; do
+    show again "$batch" "part $batch, "
+  done
+  : > "$CALLS"
+  stop "$(printf 'part %s, ' 0 1 2 3 4 5 6 7 8 9 10)" --claude
+  expect_code 0 "$STATUS" "the hidden text was asked for twice: $OUT"
+  [ "$(wc -l < "$CALLS")" -eq 1 ] || fail "a reply was judged again as text of its own turn: $(cat "$CALLS")"
+  assert_absent "$HOME_DIR/state/.ticket-owner-refusals" 'a passing reply left the count'
+  echo 3 > "$HOME_DIR/state/.ticket-owner-refusals"
+  show released 0 'Start T-9?'
+  stop 'T-1 is done.' --claude
+  expect_code 0 "$STATUS" 'text shown past the limit held the turn'
+  assert_contains "$OUT" "$REFUSED" 'text shown past the limit lost its warning'
+  pass 'Claude: text hidden before a tool call is asked for again once, at the end of the turn'
+}
+
 test_claude_judges_an_offer_split_over_two_batches() {
   local late="$TMP_ROOT/late-batch"
   make_home split
@@ -343,6 +398,7 @@ async function load(file) {
   return { emit, sent, ctx };
 }
 const say = (...texts) => ({ role: "assistant", stopReason: "stop", content: [{ type: "thinking", thinking: "T-9" }, ...texts.map(text => ({ type: "text", text }))] });
+const midway = (...texts) => ({ ...say(...texts), stopReason: "toolUse", content: [...say(...texts).content, { type: "toolCall", id: "c", name: "bash", arguments: {} }] });
 const texts = message => message.content.filter(part => part.type === "text").map(part => part.text).join("");
 
 for (const [name, file, event, unwrap] of [
@@ -358,12 +414,28 @@ for (const [name, file, event, unwrap] of [
     check(texts(replaced).includes(reason) && !texts(replaced).includes("Start T-9?"), `${name} left the offer in the reply`);
     check(sent.length === turn, `${name} did not ask for the reply again`);
     prompt(sent[turn - 1].text, name);
+    check(!unwrap(await emit(event, { message: midway("T-1 is done.") })), `${name} changed clean text before a tool call`);
   }
+  check(!unwrap(await emit(event, { message: midway("Start T-9?") })), `${name} hid text past the limit`);
   const released = unwrap(await emit(event, { message: say("Start T-9?") }));
   check(sent.length === 3, `${name} asked without an end`);
   check(texts(released).includes("Start T-9?") && texts(released).includes(reason), `${name} released the reply without a warning`);
   const last = unwrap(await emit(event, { message: say("Hello.", "Start T-9?") })).content;
   check(last[1].text === "Hello." && last[2].text.includes(reason), `${name} did not put the warning at the end of the reply`);
+  check(!unwrap(await emit(event, { message: say("T-1 is done.") })), `${name} changed a clean reply after a release`);
+  sent.length = 0;
+  for (const offer of ["Start T-9?", "Take T-9 too?"]) {
+    const hidden = unwrap(await emit(event, { message: midway(offer) }));
+    check(texts(hidden).includes(reason) && !texts(hidden).includes(offer), `${name} left an offer before a tool call`);
+    check(hidden.content.at(-1).type === "toolCall", `${name} lost the tool call`);
+  }
+  check(!sent.length, `${name} asked again before the reply was finished`);
+  const end = unwrap(await emit(event, { message: say("Bye.") }));
+  check(end && texts(end) === "Bye.", `${name} hid a finished reply that offers nothing`);
+  check(sent.length === 1, `${name} did not ask once for the hidden text`);
+  prompt(sent[0].text, name);
+  check(sent[0].text.includes("Take T-9 too?") && sent[0].text.includes("Bye."), `${name} did not ask for everything the turn said`);
+  check(!unwrap(await emit(event, { message: say("Bye.") })) && sent.length === 1, `${name} asked twice for the hidden text`);
   if (name === "omp") {
     check(!await emit(event, { message: say("Start T-9?") }, { ...ctx, agent: { kind: "sub" } }), "omp checked a subagent");
   } else {
@@ -403,17 +475,32 @@ JS
   pass 'omp, Pi and OpenCode: an offer is replaced and asked again, at most three times'
 }
 
+test_a_reply_without_text_is_never_judged() {
+  make_home no-text
+  printf '#!/usr/bin/env bash\nexit 1\n' | stand_in
+  printf '[]' > "$TMP_ROOT/empty.json"
+  run "$HOME_DIR/bin/fm-ticket-owner-check.sh" message < "$TMP_ROOT/empty.json"
+  expect_code 0 "$STATUS" 'a reply without text failed'
+  [ -z "$OUT" ] || fail "a reply without text was refused: $OUT"
+  assert_absent "$HOME_DIR/state/.ticket-owner-refusals" 'a reply without text was counted'
+  pass 'omp and Pi: a reply without text is left alone'
+}
+
 test_home_without_a_check_does_nothing
 test_only_a_clean_pass_allows
+test_a_check_that_never_ends_is_refused
 test_brief_refuses_before_it_creates_anything
 test_spawn_refuses_before_it_creates_anything
 test_stop_refuses_an_offer_three_times_at_most
+test_stop_release_warns_hosts_without_a_system_message
 test_stop_refusal_keeps_the_supervision_refusal
 test_stop_reads_groks_spelling
 test_reply_checks_stay_out_of_task_worktrees
 test_claude_withholds_an_offer_before_it_is_shown
 test_claude_shows_a_reply_that_cannot_be_corrected
+test_claude_asks_once_for_text_hidden_during_the_turn
 test_claude_judges_an_offer_split_over_two_batches
 test_claude_keeps_each_messages_lines_apart
 test_claude_registers_the_display_check
 test_adapters_replace_an_offer_and_ask_again
+test_a_reply_without_text_is_never_judged

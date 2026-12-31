@@ -85,15 +85,14 @@ Observed on 2027-01-01 on macOS:
 
 ```text
 ok - claude 2.1.358 (Claude Code): the offer was refused and the next reply dropped it
-ok - omp omp/19.8.15: the offer was refused and the next reply dropped it
+ok - claude 2.1.358 (Claude Code): an offer before a tool call was asked for again at the end of the turn
+ok - omp omp/19.9.1: the offer was refused and the next reply dropped it
+ok - omp omp/19.9.1: an offer before a tool call was asked for again at the end of the turn
 ok - codex codex-cli 0.173.0: the offer was refused and the next reply dropped it
 skip: grok is absent
 ```
 
-`claude -p` calls `MessageDisplay` once per message, so the streamed case was checked in four interactive Claude 2.1.358 sessions on the same day.
-Each split the reply into two to four batches, started some of them at the same moment, replaced only the batch with the offer, and showed the corrected reply.
-A fifth session, run after batches began to wait for the ones before them, split two replies into 19 and 13 batches with the same result.
-In an interactive Codex 0.173.0 session whose check always failed, the fourth reply was shown after three refusals, and the release warning appeared neither in the chat nor in the warnings pane.
+`claude -p` calls `MessageDisplay` once per message, so this run does not cover batches that stream at the same time; `tests/fm-ticket-owner-check.test.sh` covers those with a stand-in.
 Pi and OpenCode have no native pass for the reasons under [Rule-read guard](#rule-read-guard), and whether Grok's `Stop` payload carries the reply text is unverified.
 
 ## tmux

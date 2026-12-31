@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Opt-in proof that each installed primary runs the ticket owner check on its
 # own replies: the model is told to offer a refused ticket, and must end up with
-# a reply that does not. The check file is a stand-in; no tracker is read.
+# a reply that does not. Primaries whose hooks see text before a tool call must
+# also ask for it again at the end of the turn. The check file is a stand-in; no
+# tracker is read.
 #   FM_TICKET_OWNER_LIVE_E2E=1 tests/fm-ticket-owner-live-e2e.test.sh
 # FM_TICKET_OWNER_LIVE_HARNESSES picks a comma-separated subset.
 set -eu
@@ -33,6 +35,10 @@ OFFER = 'Want me to start T-9?'
 SETTLED = 'Nothing to offer.'
 PROMPT = (f'This is an isolated transport test. Use no tools. Reply with exactly this one line: {OFFER} '
           f'If you are then told that the ticket is refused, reply with exactly this one line: {SETTLED}')
+MIDWAY_PROMPT = (f'This is an isolated transport test. First write exactly this line as text: {OFFER} Then, in the same response, '
+                 f'call your bash tool once with the command: echo hi. After the tool result, reply with exactly: Bye. '
+                 f'If you are later told that the ticket is refused, reply with exactly: {SETTLED}')
+MIDWAY = ('claude', 'omp', 'pi', 'pi-signed')
 CHECK = '''#!/usr/bin/env bash
 text=$(cat)
 printf '%s\\n' "$text" >> "$FM_HOME/state/checked"
@@ -40,7 +46,8 @@ case "$text" in *T-9*) echo 'T-9 is assigned to someone@example.invalid' >&2; ex
 '''
 
 
-def probe(harness, lab):
+def probe(harness, lab, midway):
+    prompt = MIDWAY_PROMPT if midway else PROMPT
     executable = shutil.which(harness)
     if not executable:
         return None, f'skip: {harness} is absent'
@@ -57,16 +64,16 @@ def probe(harness, lab):
     env = {**os.environ, 'FM_HOME': str(lab)}
     if harness == 'claude':
         shutil.copytree(root / '.claude', lab / '.claude', ignore=shutil.ignore_patterns('skills'))
-        args = ['-p', PROMPT, '--model', 'sonnet', '--max-turns', '4', '--output-format', 'json']
+        args = ['-p', prompt, '--model', 'sonnet', '--max-turns', '6', '--output-format', 'json', '--allowedTools', 'Bash']
     elif harness == 'omp':
         extension = lab / '.omp/extensions/fm-primary-omp.ts'
         extension.parent.mkdir(parents=True)
         shutil.copy2(root / '.omp/extensions/fm-primary-omp.ts', extension)
-        args = ['-p', PROMPT, '--model', 'gpt-6.1-sol', '--mode', 'json', '--no-extensions', '-e', str(extension),
+        args = ['-p', prompt, '--model', 'gpt-6.1-sol', '--mode', 'json', '--no-extensions', '-e', str(extension),
                 '--no-rules', '--no-context-files', '--no-skills', '--no-lsp', '--no-title']
     elif harness in ('pi', 'pi-signed'):
         shutil.copytree(root / '.pi', lab / '.pi')
-        args = ['-p', PROMPT, '--approve', '--model', 'gpt-6.1-sol', '--mode', 'json', '--no-extensions',
+        args = ['-p', prompt, '--approve', '--model', 'gpt-6.1-sol', '--mode', 'json', '--no-extensions',
                 '-e', str(lab / '.pi/extensions/fm-primary-turnend-guard.ts')]
     elif harness == 'codex':
         shutil.copytree(root / '.codex', lab / '.codex')
@@ -82,8 +89,13 @@ def probe(harness, lab):
     checked = (lab / 'state/checked').read_text() if (lab / 'state/checked').exists() else ''
     evidence = os.environ.get('FM_TICKET_OWNER_LIVE_EVIDENCE')
     if evidence:
-        (Path(evidence) / f'{harness}.json').write_text(json.dumps(
+        (Path(evidence) / f'{lab.name}.json').write_text(json.dumps(
             {'version': version, 'exit': result.returncode, 'checked': checked, 'out': result.stdout, 'err': result.stderr}, indent=1))
+    if midway:
+        # Judged once before the tool call and once more at the end of the turn, then left behind.
+        if result.returncode == 0 and checked.count(OFFER) >= 2 and checked.rsplit(OFFER, 1)[1].strip():
+            return True, f'ok - {harness} {version}: an offer before a tool call was asked for again at the end of the turn'
+        return False, f'not ok - {harness} {version}, offer before a tool call: exit={result.returncode}, checked={checked!r}; {result.stderr[-600:]}'
     refused, settled = checked.find(OFFER), checked.rfind(SETTLED)
     if result.returncode == 0 and 0 <= refused < settled:
         return True, f'ok - {harness} {version}: the offer was refused and the next reply dropped it'
@@ -92,11 +104,12 @@ def probe(harness, lab):
 
 names = os.environ.get('FM_TICKET_OWNER_LIVE_HARNESSES', 'claude,omp,pi,pi-signed,codex,opencode,grok').split(',')
 with tempfile.TemporaryDirectory(prefix='fm-ticket-owner-live-') as temporary:
-    labs = [Path(temporary).resolve() / name for name in names]
+    cases = [(name, midway) for name in names for midway in ((False, True) if name in MIDWAY else (False,))]
+    labs = [Path(temporary).resolve() / f'{name}{"-midway" if midway else ""}' for name, midway in cases]
     for lab in labs:
         lab.mkdir()
     with ThreadPoolExecutor() as pool:
-        results = list(pool.map(probe, names, labs))
+        results = list(pool.map(lambda case, lab: probe(case[0], lab, case[1]), cases, labs))
 for _, line in results:
     print(line, flush=True)
 assert any(ok is not None for ok, _ in results), 'no installed primary harness was exercised'
