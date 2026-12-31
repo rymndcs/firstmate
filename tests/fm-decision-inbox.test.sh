@@ -163,7 +163,7 @@ def lookup_context():
             assert all(word in text for word in ('alpha [key=scope]', 'Keep A or B?', 'A: Keep', 'B: Remove', 'Keeps the field', 'Removes the field', 'recommended', 'gamma [key=merge-go]', good)), (mode, script, text)
             assert 'beta [key=merge-go]' not in text and 'delta [key=merge-go]' not in text, text
             assert text.count('PR review decision could not be read for ' + bad) == 1, text
-            assert calls.read_text().splitlines()[len(before):] == [bad, good], ('failed URL not deduplicated', mode, script, calls.read_text())
+            assert sorted(calls.read_text().splitlines()[len(before):]) == [bad, good], ('failed URL not deduplicated', mode, script, calls.read_text())
             if args[0] == 'guard':
                 assert 'MISSING INBOX CARD' not in text, text
     (home / '.fm-secondmate-home').write_text('contracts-secondmate\n')
@@ -273,18 +273,95 @@ trap 'case "$BASH_COMMAND" in status_open_decisions*|status_line_verb*) printf "
     print(f'R1-4 uninstrumented guard elapsed_s={time.monotonic() - started:.4f}', flush=True)
     print('ok - R1-4: complete 20-by-2000 history projects pending keyed options and matching coverage without per-line parser subprocesses')
 
+def record_state_reads(where):
+    """Make this home's worker-state reader log every worker it is asked for."""
+    reader = where / 'bin/fm-crew-state.sh'
+    reader.rename(where / 'bin/fm-crew-state.real.sh')
+    reader.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$1" >> "$FM_HOME/state-reads"\nexec "$FM_HOME/bin/fm-crew-state.real.sh" "$@"\n')
+    reader.chmod(0o755)
+
+def new_home(name):
+    where = tmp / name
+    for part in ('state', 'data/lavish/decisions', 'config'):
+        (where / part).mkdir(parents=True)
+    (where / 'AGENTS.md').touch()
+    subprocess.run(['git', 'init', '-q', str(where)], check=True)
+    shutil.copytree(home / 'bin', where / 'bin')
+    record_state_reads(where)
+    return where, {**env, 'FM_HOME': str(where), 'FM_ROOT_OVERRIDE': str(where), 'FM_STATE_OVERRIDE': str(where / 'state'),
+                   'FM_DATA_OVERRIDE': str(where / 'data'), 'FM_CONFIG_OVERRIDE': str(where / 'config')}
+
+def state_reads():
+    """Only workers that can hold a wait are asked for their state, once per check."""
+    fleet, fleet_env = new_home('state-reads')
+    asked = fleet / 'state-reads'
+    resolved = 'needs-decision [key=scope]: Which scope?\nresolved [key=scope]: use A\ndone: PR ready\n'
+    pr = 'pr=https://github.com/example/app/pull/12\n'
+
+    def worker(name, meta, status=resolved):
+        (fleet / f'state/{name}.meta').write_text(meta)
+        (fleet / f'state/{name}.status').write_text(status)
+
+    def backlog(queued='', done=''):
+        (fleet / 'data/backlog.md').write_text(f'## In flight\n\n## Queued\n{queued}\n## Done\n{done}')
+
+    def reads(script, *args, code=None, stdin=''):
+        asked.unlink(missing_ok=True)
+        result = subprocess.run(['bash', str(fleet / 'bin' / script), *args], input=stdin, env=fleet_env, capture_output=True, text=True)
+        assert code is None or result.returncode == code, (script, args, result.returncode, result.stdout, result.stderr)
+        return sorted(asked.read_text().split()) if asked.exists() else [], result.stdout + result.stderr
+
+    def expect(names, why, waits=()):
+        for script, args, code, stdin in (('fm-decision-inbox.sh', ('guard',), 2 if waits else 0, ''),
+                                          ('fm-decision-inbox.sh', ('context',), 0, ''),
+                                          ('fm-request.sh', ('inject', 'reply'), 0, 'hello')):
+            got, text = reads(script, *args, code=code, stdin=stdin)
+            assert got == sorted(names), (why, script, args, got)
+            assert all(wait in text for wait in waits), (why, script, text)
+            assert waits or 'OPEN QUESTIONS' not in text, (why, script, text)
+
+    backlog()
+    for i in range(31):
+        worker(f'auto{i}', 'kind=ship\nmode=no-mistakes\nyolo=on\n' + pr)
+    worker('building', 'kind=ship\nmode=no-mistakes\nyolo=off\n', 'working: building\n')
+    worker('stuck', 'kind=ship\nmode=no-mistakes\nyolo=off\n', 'blocked [key=login]: no login\n')
+    worker('scout', 'kind=scout\n' + pr)
+    worker('mate', 'kind=secondmate\n')
+    assert len(list((fleet / 'state').glob('*.meta'))) == 35
+    expect([], 'an empty inbox still reads worker states')
+
+    worker('auto3', 'kind=ship\nmode=no-mistakes\nyolo=on\n' + pr, resolved + 'needs-decision [key=scope]: Which scope now?\nworking: unrelated\n')
+    worker('mate', 'kind=secondmate\n', 'needs-decision [key=a]: Mate question?\nneeds-decision [key=b]: Second question?\n')
+    expect(['auto3', 'mate'], 'open questions decide who is read', ('auto3 [key=scope]: Which scope now?', 'mate [key=a]', 'mate [key=b]'))
+    worker('auto3', 'kind=ship\nmode=no-mistakes\nyolo=on\n' + pr)
+    worker('mate', 'kind=secondmate\n')
+
+    worker('landing', 'kind=ship\nmode=no-mistakes\nyolo=off\n' + pr)
+    worker('old-record', pr, 'done: ready\n')
+    worker('status-pr', 'kind=ship\n', 'done: PR https://github.com/example/app/pull/13 ready\n')
+    worker('local', 'kind=ship\nmode=local-only\n')
+    expect(['landing', 'local', 'old-record', 'status-pr'], 'landing approvals decide who is read',
+           tuple(f'{name} [key=merge-go]' for name in ('landing', 'local', 'old-record', 'status-pr')))
+
+    backlog(done=''.join(f'- [x] {name} - landed\n' for name in ('landing', 'local', 'old-record', 'status-pr')))
+    expect([], 'landed work is still read')
+
+    hold = '- [ ] hold - Choose scope (kind: captain, hold-kind: captain, hold: choose){}\n  Origin: building\n  Decision key: scope\n'
+    backlog(queued=hold.format(''))
+    for name in ('landing', 'local', 'old-record', 'status-pr'):
+        (fleet / f'state/{name}.meta').unlink()
+    expect(['building'], 'an actionable hold decides who is read', ('building [key=scope]: Choose scope: choose',))
+    backlog(queued='- [ ] first - Not finished\n' + hold.format(' blocked-by: first'))
+    expect([], 'a blocked hold still reads its origin')
+    backlog(queued=hold.format(''))
+    (fleet / 'bin/fm-crew-state.sh').write_text('#!/usr/bin/env bash\nkill -9 "$(ps -o ppid= -p "$PPID" | tr -d " ")"\n')
+    _, text = reads('fm-decision-inbox.sh', 'guard', code=2)
+    assert 'pending waits could not be read' in text, ('a worker whose read died was dropped', text)
+    print('ok - state reads: 35 records with an empty inbox read no worker; each wait reads only its own worker, once')
+
 def no_waits():
-    cost = tmp / 'no-waits'
-    for name in ('state', 'data', 'config'):
-        (cost / name).mkdir(parents=True)
-    (cost / 'AGENTS.md').touch()
-    subprocess.run(['git', 'init', '-q', str(cost)], check=True)
-    shutil.copytree(home / 'bin', cost / 'bin')
-    snapshot = cost / 'bin/fm-fleet-snapshot.sh'
-    snapshot.rename(cost / 'bin/fm-fleet-snapshot.real.sh')
-    snapshot.write_text('#!/usr/bin/env bash\nprintf "scan\\n" >> "$FM_HOME/state/snapshot-calls"\nexec "$FM_HOME/bin/fm-fleet-snapshot.real.sh" "$@"\n')
-    snapshot.chmod(0o755)
-    cost_env = {**env, 'FM_HOME':str(cost), 'FM_ROOT_OVERRIDE':str(cost), 'FM_STATE_OVERRIDE':str(cost / 'state'), 'FM_DATA_OVERRIDE':str(cost / 'data'), 'FM_CONFIG_OVERRIDE':str(cost / 'config')}
+    cost, cost_env = new_home('no-waits')
+    asked = cost / 'state-reads'
     backlog = cost / 'data/backlog.md'
     backlog.write_text('## In flight\n\n## Queued\n\n## Done\n')
     def invoke(command='guard', expected=0):
@@ -294,20 +371,20 @@ def no_waits():
     (cost / 'state/gone.meta').symlink_to('missing-meta')
     invoke()
     invoke('context')
-    assert not (cost / 'state/snapshot-calls').exists(), 'empty reply/stop still launches the full fleet snapshot'
+    assert not asked.exists(), 'empty reply/stop still reads worker state'
     backlog.write_text('## In flight\n- [ ] req-alpha - Ordinary request (repo: firstmate)\n  Captain: do this\n\n## Queued\n\n## Done\n')
     meta, status = cost / 'state/alpha.meta', cost / 'state/alpha.status'
     meta.write_text('kind=scout\nproject=projects/firstmate\n')
     status.write_text('working: ordinary progress\n')
     invoke()
-    assert not (cost / 'state/snapshot-calls').exists(), 'a nonwaiting worker still launches the full snapshot'
+    assert not asked.exists(), 'a nonwaiting worker is still read'
     status.write_text('needs-decision [key=scope]: Which scope?\nworking: unrelated progress\n')
     assert 'Which scope?' in invoke(expected=2)
     assert 'scope' in invoke('context')
     meta.unlink(); status.unlink()
-    calls = (cost / 'state/snapshot-calls').read_text()
-    invoke()
-    assert (cost / 'state/snapshot-calls').read_text() == calls, 'deleted candidates were cached'
+    calls = asked.read_text()
+    assert not invoke(), 'a deleted question stayed pending'
+    assert asked.read_text() == calls, 'deleted candidates were cached'
     for metadata, event in (
         ('kind=ship\npr=https://github.com/example/app/pull/12\n', 'done: ready\n'),
         ('kind=ship\n', 'done: PR https://github.com/example/app/pull/12 ready\n'),
@@ -334,19 +411,17 @@ def no_waits():
     status.unlink()
     backlog.write_text('## In flight\n\n## Queued\n\n## Done\n')
     meta.mkdir()
-    before = (cost / 'state/snapshot-calls').read_text()
-    invoke()
-    assert (cost / 'state/snapshot-calls').read_text() != before, 'unreadable candidates did not use the canonical fallback'
-    (cost / 'bin/fm-fleet-snapshot.real.sh').write_text("#!/usr/bin/env bash\ncat <<'JSON'\n" + json.dumps({"backlog":{"records":[]}, "tasks":[]}) + "\nJSON\necho 'injected snapshot failure' >&2\nexit 1\n")
+    assert not invoke(), 'an unreadable record invented a wait'
+    (cost / 'bin/fm-fleet-snapshot.sh').write_text("#!/usr/bin/env bash\ncat <<'JSON'\n" + json.dumps({"backlog":{"records":[]}, "tasks":[]}) + "\nJSON\necho 'injected snapshot failure' >&2\nexit 1\n")
     assert 'DECISION INBOX' in invoke('context', 2)
     backlog.write_text('## In flight\n- [ ] req-alpha - Ordinary request\n\n## Queued\n\n## Done\n')
     injected = subprocess.run([str(cost / 'bin/fm-request.sh'), 'inject', 'failed-view'], input='hello', env=cost_env, capture_output=True, text=True)
     assert injected.returncode == 0, injected.stderr
     assert injected.stdout.splitlines()[0] == 'failed-view' and 'req-alpha' in injected.stdout and 'DECISION INBOX' in injected.stdout, injected.stdout
-    print('ok - empty/nonwaiting stops skip snapshots; fresh keyed questions, PRs, local branches, holds and source failures keep canonical enforcement')
+    print('ok - empty/nonwaiting stops read no worker; fresh keyed questions, PRs, local branches, holds and source failures keep canonical enforcement')
 
 selected = os.environ['INBOX_TEST_CASE']
-assert selected in ('all', 'reply-paths', 'large-history', 'no-waits', 'pr-review', 'non-github', 'lookup-context'), selected
+assert selected in ('all', 'reply-paths', 'large-history', 'no-waits', 'state-reads', 'pr-review', 'non-github', 'lookup-context'), selected
 if selected in ('all', 'lookup-context'):
     lookup_context()
 if selected == 'lookup-context':
@@ -358,6 +433,10 @@ if selected == 'non-github':
 if selected in ('all', 'pr-review'):
     pr_review()
 if selected == 'pr-review':
+    sys.exit(0)
+if selected in ('all', 'state-reads'):
+    state_reads()
+if selected == 'state-reads':
     sys.exit(0)
 if selected in ('all', 'no-waits'):
     no_waits()

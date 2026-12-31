@@ -19,7 +19,9 @@ import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 
 type LockOwnership = "owned" | "missing" | "other";
-type RunResult = { code: number; stdout: string; stderr: string };
+type RunResult = { code: number; exited: boolean; stdout: string; stderr: string };
+// Whether session_stop already ran the inbox check for the loop that is ending.
+type LoopEnd = { inboxChecked: boolean };
 
 const extensionFile = fileURLToPath(import.meta.url);
 const root = resolve(dirname(extensionFile), "../..");
@@ -90,8 +92,8 @@ function run(script: string, args: string[], stdin: string | null): Promise<RunR
   child.stderr?.on("data", (chunk) => {
     stderr += chunk.toString();
   });
-  child.on("error", (error) => done({ code: 0, stdout: "", stderr: `bin/${script} could not run: ${error.message}` }));
-  child.on("close", (code) => done({ code: code ?? 0, stdout, stderr }));
+  child.on("error", (error) => done({ code: 0, exited: false, stdout: "", stderr: `bin/${script} could not run: ${error.message}` }));
+  child.on("close", (code) => done({ code: code ?? 0, exited: code !== null, stdout, stderr }));
   // A script that exits without reading its input must not crash omp.
   child.stdin?.on("error", () => {});
   if (stdin !== null) child.stdin?.end(stdin);
@@ -449,7 +451,7 @@ const ompOnlyCommand = new RegExp(`^/(?:fm-reset(?: |$)|(?:${[
 // omp's events onto it. Text is recorded when typed, before omp can queue or
 // drop it. A command-line prompt is recorded at delivery because omp never
 // sends it through the input event. "!" lines are shell commands.
-function registerRequestTracking(pi: ExtensionAPI) {
+function registerRequestTracking(pi: ExtensionAPI, loopEnd: LoopEnd) {
   const customType = "firstmate-requests";
   let inputSeen = false;
   let prepared: string | undefined;
@@ -521,14 +523,21 @@ function registerRequestTracking(pi: ExtensionAPI) {
   // omp skips session_stop while any async job runs, which is the normal state
   // of a supervised fleet, so every finished loop is checked here too. A turn
   // the captain interrupted or the provider failed is left alone; its messages
-  // stay unclassified and the next turn is refused instead.
+  // stay unclassified and the next turn is refused instead. When session_stop did
+  // run, omp emits agent_end right after it, so the inbox is not checked again.
+  pi.on("agent_start", (_event, ctx) => {
+    if (isMainAgent(ctx)) loopEnd.inboxChecked = false;
+  });
   pi.on("agent_end", async (event, ctx) => {
     if (!isMainAgent(ctx)) return;
+    const { inboxChecked } = loopEnd;
+    loopEnd.inboxChecked = false;
     prepared = undefined;
     if (event.willContinue && !event.awaitingAsyncWork) return;
     const last = event.messages.findLast(message => message.role === "assistant");
     if (!last || last.stopReason === "aborted" || last.stopReason === "error" || ctx.hasPendingMessages()) return;
     const requests = await request(ctx, ["guard"]);
+    if (requests.code !== 2 && inboxChecked) return;
     const result = requests.code === 2 ? requests : await run("fm-decision-inbox.sh", ["guard"], null);
     if (result.code !== 2) return;
     // Marked as operational so away mode never takes it for the captain's return.
@@ -570,7 +579,8 @@ export default function (pi: ExtensionAPI) {
     }) + "\n", { mode: 0o600, flag: "wx" });
     renameSync(temporary, file);
   });
-  registerRequestTracking(pi);
+  const loopEnd: LoopEnd = { inboxChecked: false };
+  registerRequestTracking(pi, loopEnd);
   registerRulesRead(pi);
   const reset = registerWatchReset(pi, root, fmHome, state);
   pi.on("session_start", (_event, ctx) => {
@@ -619,6 +629,7 @@ export default function (pi: ExtensionAPI) {
     const payload = JSON.stringify({ stop_hook_active: event.stop_hook_active === true });
     const failed = event.last_assistant_message?.stopReason === "error";
     const result = await run("fm-turnend-guard.sh", failed ? ["--omp", "--turn-failed"] : ["--omp"], payload);
+    loopEnd.inboxChecked = !failed && result.exited && result.code === 0;
     if (result.code !== 2) {
       if (result.stderr.trim()) ctx?.ui?.notify(result.stderr.trim(), "error");
       return {};

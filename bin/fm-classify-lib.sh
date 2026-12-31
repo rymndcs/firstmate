@@ -176,6 +176,10 @@ status_line_note() {  # <status-line> [output-variable] -> text after the colon
   esac
   _fm_status_output "$n" "${2:-}"
 }
+# A match, not a rewrite of the line: bash 3.2 takes milliseconds to rewrite a long one.
+_fm_status_line_blank() {  # <status-line>
+  case "$1" in *[![:space:]]*) return 1 ;; esac
+}
 _fm_decision_key() {  # <status-line> [output-variable]
   local prefix=${1%%:*} k=default
   case "$prefix" in
@@ -213,13 +217,12 @@ EOF
 # is the durable open-set the fleet snapshot and any point-in-time consumer must use
 # instead of trusting the last status line.
 status_open_decisions() {  # <status-file>
-  local f=$1 line verb key note resolve held open='' stripped
+  local f=$1 line verb key note resolve held open=''
   [ -f "$f" ] || return 0
   resolve=${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}
   held=${FM_CLASSIFY_CAPTAIN_HELD_VERB:-$FM_CLASSIFY_CAPTAIN_HELD_VERB_DEFAULT}
   while IFS= read -r line || [ -n "$line" ]; do
-    stripped=${line//[[:space:]]/}
-    [ -n "$stripped" ] || continue
+    _fm_status_line_blank "$line" && continue
     status_line_verb "$line" verb
     _fm_decision_key "$line" key || continue
     case "$verb" in
@@ -295,11 +298,10 @@ status_effective_line() {  # <status-file>
 # open an hour ago. Pure read of the file, same key grammar and same parsers, so
 # the two views can never disagree about what counts as an opening.
 status_decision_openings() {  # <status-file>
-  local f=$1 line verb key note stripped
+  local f=$1 line verb key note
   [ -f "$f" ] || return 0
   while IFS= read -r line || [ -n "$line" ]; do
-    stripped=${line//[[:space:]]/}
-    [ -n "$stripped" ] || continue
+    _fm_status_line_blank "$line" && continue
     status_line_verb "$line" verb
     case "$verb" in
       needs-decision|blocked) ;;
@@ -321,13 +323,12 @@ status_decision_openings() {  # <status-file>
 # It is never authoritative current crew state, and consumers must not let an open
 # phase outrank a structured home snapshot or fm-crew-state result.
 _fm_status_open_activities_stream() {
-  local line verb key note resolve held open='' stripped pause
+  local line verb key note resolve held open='' pause
   resolve=${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}
   held=${FM_CLASSIFY_CAPTAIN_HELD_VERB:-$FM_CLASSIFY_CAPTAIN_HELD_VERB_DEFAULT}
   pause=${FM_CLASSIFY_PAUSED_VERB:-$FM_CLASSIFY_PAUSED_VERB_DEFAULT}
   while IFS= read -r line || [ -n "$line" ]; do
-    stripped=${line//[[:space:]]/}
-    [ -n "$stripped" ] || continue
+    _fm_status_line_blank "$line" && continue
     status_line_verb "$line" verb
     _fm_decision_key "$line" key || continue
     case "$verb" in

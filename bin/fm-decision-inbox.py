@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """One pending-wait projection for reply context and turn-end inbox coverage."""
+from concurrent.futures import ThreadPoolExecutor
 import json
 from html.parser import HTMLParser
 from pathlib import Path
 import subprocess
 import sys
+
+REVIEW_LOOKUPS = 8
 
 
 class InboxHTML(HTMLParser):
@@ -70,41 +73,45 @@ def pr_review_allows_merge(url):
     return json.loads(result.stdout)['reviewDecision'] in ('APPROVED', '', None)
 
 
+def pr_review(url):
+    """Whether a PR may be offered for landing, and why that could not be read."""
+    try:
+        return pr_review_allows_merge(url), ''
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        return False, error_text('PR review decision could not be read for ' + url + ': ' + str(error))
+
+
+def ready_to_land(task):
+    state = task['current_state']['state']
+    finished = state == 'done' or (state == 'unknown' and task['paths']['status_log']['last_event']['state'] == 'done')
+    return finished and task['hints']['needs_landing_approval']
+
+
 def pending(snapshot):
     records = {row['id']: row for row in snapshot['backlog']['records'] if row.get('structured')}
     waits = {}
     live_tasks = set()
-    pr_reviews = {}
+    urls = list(dict.fromkeys(task['pr']['url'] for task in snapshot['tasks'] if task['pr']['url'] and ready_to_land(task)))
+    with ThreadPoolExecutor(REVIEW_LOOKUPS) as pool:
+        pr_reviews = dict(zip(urls, pool.map(pr_review, urls)))
     for task in snapshot['tasks']:
         task_id = task['id']
         row = records.get(task_id, {})
-        if row.get('state') == 'done' or task['current_state']['state'] == 'failed':
+        if task['current_state']['state'] == 'failed':
             continue
         live_tasks.add(task_id)
         for decision in task['hints']['open_decisions']:
             if decision['verb'] == 'needs-decision':
                 waits[task_id, decision['key']] = {'task': task_id, 'key': decision['key'], 'summary': decision['summary']}
-        state = task['current_state']['state']
-        ready = state == 'done' or (state == 'unknown' and task['paths']['status_log']['last_event']['state'] == 'done')
-        if task['kind'] == 'ship' and ready and task.get('yolo') != 'on' and (task['pr']['url'] or task['mode'] == 'local-only'):
-            url = task['pr']['url']
-            if url:
-                if url not in pr_reviews:
-                    try:
-                        pr_reviews[url] = (pr_review_allows_merge(url), '')
-                    except (OSError, ValueError, KeyError, TypeError) as error:
-                        pr_reviews[url] = (False, error_text('PR review decision could not be read for ' + url + ': ' + str(error)))
-                if not pr_reviews[url][0]:
-                    continue
-            waits[task_id, 'merge-go'] = {'task': task_id, 'key': 'merge-go', 'summary': (row.get('title') or task_id) + ': ready to land; approval is pending. ' + (task['pr']['url'] or 'Ready local branch.')}
+        url = task['pr']['url']
+        if ready_to_land(task) and (not url or pr_reviews[url][0]):
+            waits[task_id, 'merge-go'] = {'task': task_id, 'key': 'merge-go', 'summary': (row.get('title') or task_id) + ': ready to land; approval is pending. ' + (url or 'Ready local branch.')}
     for row in records.values():
         if not row.get('captain_actionable'):
             continue
-        body = '\n'.join(row.get('body_lines', []))
-        origin = next((line.removeprefix('Origin: ').strip() for line in body.splitlines() if line.startswith('Origin: ')), row['id'])
+        origin, key = row['decision_origin'], row['decision_key']
         if origin not in live_tasks:
             continue
-        key = next((line.removeprefix('Decision key: ').strip() for line in body.splitlines() if line.startswith('Decision key: ')), row['id'])
         waits[origin, key] = {'task': origin, 'key': key, 'summary': row['title'] + ': ' + row['hold_reason']}
     return list(waits.values()), [error for allowed, error in pr_reviews.values() if error]
 
@@ -146,30 +153,8 @@ def context(waits, errors):
     return '\n'.join(lines)
 
 
-def may_have_waits(state, data):
-    try:
-        backlog = (data / 'backlog.md').read_bytes() if (data / 'backlog.md').exists() else b''
-        if b'captain' in backlog and b'kind:' in backlog:
-            return True
-        for meta in state.glob('*.meta'):
-            if not meta.exists():
-                continue
-            metadata = meta.read_bytes()
-            if b'pr=' in metadata or b'local-only' in metadata:
-                return True
-            status = meta.with_suffix('.status')
-            events = status.read_bytes() if status.exists() else b''
-            if b'needs-decision' in events or b'/pull/' in events:
-                return True
-    except OSError:
-        return True
-    return False
-
-
-def load_waits(state, data):
-    if not may_have_waits(state, data):
-        return [], []
-    result = subprocess.run([str(Path(__file__).with_name('fm-fleet-snapshot.sh')), '--json'], capture_output=True, text=True)
+def load_waits(data):
+    result = subprocess.run([str(Path(__file__).with_name('fm-fleet-snapshot.sh')), '--pending-waits'], capture_output=True, text=True)
     if result.returncode:
         raise ValueError('pending waits could not be read; restore the fleet view before ending the turn. ' + result.stderr.strip())
     return projection(json.loads(result.stdout), data)
@@ -179,16 +164,16 @@ def error_text(error):
     return f'DECISION INBOX: pending waits could not be verified: {error}. Repair the inbox records before ending the turn.'
 
 
-def context_for_home(state, data):
+def context_for_home(data):
     try:
-        return context(*load_waits(state, data))
+        return context(*load_waits(data))
     except (OSError, ValueError, KeyError, TypeError) as error:
         return error_text(error)
 
 
 def main():
-    command, data, state = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
-    waits, errors = load_waits(state, data)
+    command, data = sys.argv[1], Path(sys.argv[2])
+    waits, errors = load_waits(data)
     if command == 'context':
         text = context(waits, errors)
         if text:
