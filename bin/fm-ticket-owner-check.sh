@@ -17,17 +17,20 @@
 #
 # work     exits 2 with the reason on stderr when refused.
 # reply    acts in primary homes only. Exits 2 with the reason on stderr when
-#          refused. After 3 refusals in a row the next one exits 0 with a warning
-#          on stderr, so a reply that cannot be corrected still reaches its reader.
+#          refused. After 3 refusals in a row every further one exits 0 with a
+#          warning on stderr until a reply passes, so a reply that cannot be
+#          corrected still reaches its reader.
 # message  is reply for hosts that let a hook change a reply. It always exits 0
 #          and prints nothing when the reply stands. Otherwise it prints
 #          {content, ask}: the blocks with their text replaced by the reason, and
 #          the operational input that asks for the reply again. After the 3
 #          refusals the text stays, the warning is added to it, and ask is absent.
 # display  acts in primary homes only and always exits 0. Refused lines are
-#          replaced on screen by the reason. state/.ticket-owner-display/
-#          holds the message being shown, one file per batch because
-#          Claude runs a message's batches at the same time.
+#          replaced on screen by the reason, until 3 refusals in a row release
+#          the reply. state/.ticket-owner-display/ holds each message being shown,
+#          one file per batch because Claude runs a message's batches at the same
+#          time. A batch waits for the ones before it, at most
+#          FM_TICKET_OWNER_BATCH_TRIES (default 50) times 0.1 seconds.
 # docs/ticket-owner-guard.md owns the contract for every caller.
 set -u
 
@@ -40,6 +43,7 @@ CHECK="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/ticket-owner-check"
 REFUSALS="$STATE/.ticket-owner-refusals"
 SHOWN="$STATE/.ticket-owner-display"
 MAX_REFUSALS=3
+BATCH_TRIES="${FM_TICKET_OWNER_BATCH_TRIES:-50}"
 
 usage() {
   awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"
@@ -60,15 +64,18 @@ in_primary() {
   fm_primary_scope_matches "$FM_ROOT" "$STATE"
 }
 
+refusals() {
+  cat "$REFUSALS" 2>/dev/null || echo 0
+}
+
 check_reply() {
   local refused
   if check_passes chat 1; then
     rm -f "${REFUSALS:?}"
     return 0
   fi
-  refused=$(cat "$REFUSALS" 2>/dev/null || echo 0)
+  refused=$(refusals)
   if [ "$refused" -ge "$MAX_REFUSALS" ]; then
-    rm -f "${REFUSALS:?}"
     printf 'TICKET OWNER CHECK: this reply was refused %s times and is shown anyway. %s\n' "$refused" "$REASON" >&2
     return 0
   fi
@@ -95,22 +102,25 @@ check_message() {
 }
 
 check_display() {
-  local payload message index batches=() earlier other first
+  local payload message index batches=() earlier first
   payload=$(cat)
-  message=$(printf '%s' "$payload" | jq -r '.message_id | gsub("[^A-Za-z0-9-]"; "")')
+  message="$SHOWN/$(printf '%s' "$payload" | jq -r '.message_id | gsub("[^A-Za-z0-9-]"; "")')"
   index=$(printf '%s' "$payload" | jq -r '.index | floor')
-  mkdir -p "$SHOWN/$message"
-  for other in "$SHOWN"/*; do
-    [ "$other" = "$SHOWN/$message" ] || rm -rf "${other:?}"
-  done
-  printf '%s' "$payload" | jq -j .delta > "$SHOWN/$message/.$index"
-  mv "$SHOWN/$message/.$index" "$SHOWN/$message/$index"
+  mkdir -p "$message"
+  [ "$index" -ne 0 ] || find "$SHOWN" -mindepth 1 -maxdepth 1 -type d -mmin +1440 -exec rm -rf {} +
+  printf '%s' "$payload" | jq -j .delta > "$message/.$index"
+  mv "$message/.$index" "$message/$index"
   for ((earlier = 0; earlier <= index; earlier++)); do
-    [ ! -e "$SHOWN/$message/$earlier" ] || batches+=("$SHOWN/$message/$earlier")
+    while [ ! -e "$message/$earlier" ] && [ "$BATCH_TRIES" -gt 0 ]; do
+      BATCH_TRIES=$((BATCH_TRIES - 1))
+      sleep 0.1
+    done
+    [ ! -e "$message/$earlier" ] || batches+=("$message/$earlier")
   done
   first=$(cat "${batches[@]}" | wc -l)
-  first=$((first - $(wc -l < "$SHOWN/$message/$index") + 1))
+  first=$((first - $(wc -l < "$message/$index") + 1))
   check_passes chat "$first" < <(cat "${batches[@]}") && return 0
+  [ "$(refusals)" -lt "$MAX_REFUSALS" ] || return 0
   jq -cn --arg reason "$REASON" \
     '{hookSpecificOutput: {hookEventName: "MessageDisplay", displayContent: "[withheld: \($reason)]\n"}}'
 }

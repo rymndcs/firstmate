@@ -92,6 +92,8 @@ skip: grok is absent
 
 `claude -p` calls `MessageDisplay` once per message, so the streamed case was checked in four interactive Claude 2.1.358 sessions on the same day.
 Each split the reply into two to four batches, started some of them at the same moment, replaced only the batch with the offer, and showed the corrected reply.
+A fifth session, run after batches began to wait for the ones before them, split two replies into 19 and 13 batches with the same result.
+In an interactive Codex 0.173.0 session whose check always failed, the fourth reply was shown after three refusals, and the release warning appeared neither in the chat nor in the warnings pane.
 Pi and OpenCode have no native pass for the reasons under [Rule-read guard](#rule-read-guard), and whether Grok's `Stop` payload carries the reply text is unverified.
 
 ## tmux

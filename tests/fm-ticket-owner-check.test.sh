@@ -125,6 +125,10 @@ test_spawn_refuses_before_it_creates_anything() {
   assert_contains "$OUT" "$REFUSED" 'the batch refusal lost its reason'
   assert_contains "$OUT" "no brief at $HOME_DIR/data/t-1-gone/brief.md" 'a passing ticket did not get past the check'
   [ -z "$(find "$HOME_DIR/state" -mindepth 1)" ] || fail "a refused spawn left state: $(find "$HOME_DIR/state")"
+  mkdir -p "$TMP_ROOT/spawn-config"
+  mv "$HOME_DIR/config/ticket-owner-check" "$TMP_ROOT/spawn-config/"
+  FM_CONFIG_OVERRIDE="$TMP_ROOT/spawn-config" run "$HOME_DIR/bin/fm-spawn.sh" t-9-build projects/sample "${ship[@]}"
+  assert_contains "$OUT" "$REFUSED" 'a spawn did not read the check from the moved config directory'
   pass 'fm-spawn: refuses a refused ticket or branch before creating anything'
 }
 
@@ -155,7 +159,8 @@ test_stop_refuses_an_offer_three_times_at_most() {
   expect_code 0 "$STATUS" 'a reply that never changes must not hold the turn forever'
   assert_contains "$(printf '%s' "$OUT" | jq -r .systemMessage)" "$REFUSED" 'the reply got through without telling the reader'
   stop 'Start T-9?' --claude
-  expect_code 2 "$STATUS" 'the next offer after a release was not refused'
+  expect_code 0 "$STATUS" 'a release was lost before a clean reply'
+  assert_contains "$OUT" "$REFUSED" 'a second release did not tell the reader'
   stop 'T-1 is done.' --claude
   stop 'Start T-9?' --claude
   stop 'Start T-9?' --claude
@@ -190,6 +195,7 @@ test_stop_reads_groks_spelling() {
 }
 
 test_reply_checks_stay_out_of_task_worktrees() {
+  local mode
   make_home scope
   git -C "$HOME_DIR" add -A
   git -C "$HOME_DIR" commit -qm scripts
@@ -200,12 +206,20 @@ test_reply_checks_stay_out_of_task_worktrees() {
   expect_code 0 "$STATUS" 'a task worktree was held to the primary reply check'
   run "$HOME_DIR/bin/fm-ticket-owner-check.sh" reply < "$TMP_ROOT/reply"
   expect_code 2 "$STATUS" 'the primary reply check did not run'
+  jq -cn '[{type: "text", text: "Start T-9?"}]' > "$TMP_ROOT/message.json"
+  jq -cn '{message_id: "m", index: 0, final: true, delta: "Start T-9?"}' > "$TMP_ROOT/display.json"
+  for mode in message display; do
+    run "$TMP_ROOT/scope-task/bin/fm-ticket-owner-check.sh" "$mode" < "$TMP_ROOT/$mode.json"
+    [ -z "$OUT" ] || fail "a task worktree was held to the primary $mode check: $OUT"
+    run "$HOME_DIR/bin/fm-ticket-owner-check.sh" "$mode" < "$TMP_ROOT/$mode.json"
+    assert_contains "$OUT" "$REFUSED" "the primary $mode check did not run"
+  done
   pass 'ticket owner check: reply checks run in the primary only'
 }
 
 show() {  # <message id> <index> <delta>
   OUT=$(jq -cn --arg id "$1" --argjson index "$2" --arg delta "$3" '{message_id: $id, index: $index, final: false, delta: $delta}' \
-    | in_home "$HOME_DIR/bin/fm-ticket-owner-check.sh" display 2>&1)
+    | FM_TICKET_OWNER_BATCH_TRIES=1 in_home "$HOME_DIR/bin/fm-ticket-owner-check.sh" display 2>&1)
   STATUS=$?
 }
 
@@ -223,7 +237,6 @@ test_claude_withholds_an_offer_before_it_is_shown() {
   assert_not_contains "$OUT" 'T-9 lists' 'the withheld lines were shown'
   show two 0 'T-1 is done.'
   [ -z "$OUT" ] || fail "a new message inherited the old one: $OUT"
-  [ "$(find "$HOME_DIR/state/.ticket-owner-display" -type f | grep -c .)" = 1 ] || fail 'the old message was left behind'
   show three 1 $'- T-9 lists\n'
   : > "$CALLS"
   show three 0 $'All good.\n'
@@ -232,6 +245,61 @@ test_claude_withholds_an_offer_before_it_is_shown() {
   show three 2 $'Bye.\n'
   assert_contains "$(cat "$CALLS")" $'chat 3 All good.\n- T-9 lists\nBye.' 'batches that ran out of order were not put back in order'
   pass 'Claude display: an offer is replaced before it is shown, with the lines before it as context'
+}
+
+test_claude_shows_a_reply_that_cannot_be_corrected() {
+  local turn
+  make_home display-limit
+  printf '#!/usr/bin/env bash\necho "no login" >&2\nexit 1\n' | stand_in
+  for turn in 1 2 3; do
+    show "turn-$turn" 0 'All good.'
+    assert_contains "$OUT" 'no login' "reply $turn was shown although its check failed"
+    stop 'All good.' --claude
+    expect_code 2 "$STATUS" "reply $turn was not refused"
+  done
+  show turn-4 0 'All good.'
+  [ -z "$OUT" ] || fail "a reply was still hidden after three refusals: $OUT"
+  stop 'All good.' --claude
+  expect_code 0 "$STATUS" 'the shown reply was refused'
+  assert_contains "$OUT" 'no login' 'the shown reply lost its warning'
+  pass 'Claude display: a reply refused three times is shown, with the warning at the turn end'
+}
+
+test_claude_judges_an_offer_split_over_two_batches() {
+  local late="$TMP_ROOT/late-batch"
+  make_home split
+  stand_in <<'SH'
+#!/usr/bin/env bash
+case "$(cat)" in *'Ready to start:'*T-9*) echo 'T-9 is assigned to someone@example.invalid' >&2; exit 2 ;; esac
+SH
+  jq -cn '{message_id: "m", index: 1, final: true, delta: "- T-9 lists\n"}' \
+    | FM_TICKET_OWNER_BATCH_TRIES=600 in_home "$HOME_DIR/bin/fm-ticket-owner-check.sh" display > "$late" 2>&1 &
+  for _ in $(seq 500); do
+    [ ! -e "$HOME_DIR/state/.ticket-owner-display/m/1" ] || break
+    sleep 0.01
+  done
+  show m 0 $'Ready to start:\n'
+  wait
+  assert_contains "$(cat "$late")" "$REFUSED" 'a batch was judged before the lines in front of it arrived'
+  show gone 1 $'- T-9 lists\n'
+  expect_code 0 "$STATUS" 'a batch whose predecessor never came failed'
+  [ -z "$OUT" ] || fail "a batch whose predecessor never came was not judged by itself: $OUT"
+  pass 'Claude display: a batch waits for the lines before it, and not forever'
+}
+
+test_claude_keeps_each_messages_lines_apart() {
+  local shown
+  make_home messages
+  shown="$HOME_DIR/state/.ticket-owner-display"
+  show first 0 $'Ready to start:\n'
+  show old 0 $'Long ago.\n'
+  touch -t 202001010000 "$shown/old"
+  show second 0 $'T-1 is done.\n'
+  assert_absent "$shown/old" 'lines of a message from days ago were kept'
+  : > "$CALLS"
+  show first 1 $'- T-1 lists\n'
+  assert_contains "$(cat "$CALLS")" $'chat 2 Ready to start:\n- T-1 lists' 'the next message erased the lines of one still being shown'
+  pass 'Claude display: messages shown close together keep their own lines'
 }
 
 test_claude_registers_the_display_check() {
@@ -294,6 +362,8 @@ for (const [name, file, event, unwrap] of [
   const released = unwrap(await emit(event, { message: say("Start T-9?") }));
   check(sent.length === 3, `${name} asked without an end`);
   check(texts(released).includes("Start T-9?") && texts(released).includes(reason), `${name} released the reply without a warning`);
+  const last = unwrap(await emit(event, { message: say("Hello.", "Start T-9?") })).content;
+  check(last[1].text === "Hello." && last[2].text.includes(reason), `${name} did not put the warning at the end of the reply`);
   if (name === "omp") {
     check(!await emit(event, { message: say("Start T-9?") }, { ...ctx, agent: { kind: "sub" } }), "omp checked a subagent");
   } else {
@@ -342,5 +412,8 @@ test_stop_refusal_keeps_the_supervision_refusal
 test_stop_reads_groks_spelling
 test_reply_checks_stay_out_of_task_worktrees
 test_claude_withholds_an_offer_before_it_is_shown
+test_claude_shows_a_reply_that_cannot_be_corrected
+test_claude_judges_an_offer_split_over_two_batches
+test_claude_keeps_each_messages_lines_apart
 test_claude_registers_the_display_check
 test_adapters_replace_an_offer_and_ask_again

@@ -1038,7 +1038,7 @@ crew_limit_enforce "$ID" "$KIND" || exit 1
 if [ "$KIND" != secondmate ]; then
   TICKET_BRANCH=
   [ ! -f "$DATA/$ID/brief.md" ] || TICKET_BRANCH=$(brief_branch "$DATA/$ID/brief.md")
-  FM_HOME="$FM_HOME" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
+  FM_HOME="$FM_HOME" FM_DATA_OVERRIDE="$DATA" \
     "$SCRIPT_DIR/fm-ticket-owner-check.sh" work "$ID" ${TICKET_BRANCH:+"$TICKET_BRANCH"} || exit 1
 fi
 SPAWN_TASK_LOCK="$STATE/.spawn-$ID.lock"

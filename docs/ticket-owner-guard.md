@@ -30,12 +30,13 @@ Whether a reply offers a ticket, rather than reporting on one, is the private fi
 
 omp, Pi, OpenCode, Codex and Grok stream text before their earliest hook runs, so the reader can briefly see an offer there.
 Claude's display hook changes the screen only, so its `Stop` refusal is what makes the model write the reply again.
-Claude runs the display hook for several batches of one message at once; each batch is judged with the lines before it as context, and an earlier batch that has not arrived yet is left out.
+Claude runs the display hook for several batches of one message at once; each batch waits a few seconds at most for the ones before it and is judged with their lines as context.
 A failed or timed-out Claude display hook shows the original text, which `Stop` still refuses.
 
 Each refusal asks for the whole reply again, with the reason.
-After three refusals in a row the next reply is let through with a visible warning, so a private file that is broken cannot silence the primary.
-A reply that passes restarts that count.
+After three refusals in a row replies are let through with a visible warning, on Claude's screen too, so a private file that is broken cannot silence the primary.
+Codex drops that warning, so its reader sees the refusals and then the reply.
+Only a reply that passes restarts that count.
 The [turn-end guard](turnend-guard.md#reply-check) owns the order of the `Stop` checks.
 
 ## Limits
