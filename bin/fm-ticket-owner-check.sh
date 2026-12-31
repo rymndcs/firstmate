@@ -60,10 +60,10 @@ usage() {
 
 check_passes() {
   local status
-  # The bounded run gives its command no input and drops its errors, so the inner
-  # shell reconnects both. Its own exit keeps a death by signal from reading as 0.
+  # The bounded run gives its command no input, drops its errors and can read a
+  # death by signal as 0. The inner shell reconnects both and exits non-zero then.
   # shellcheck disable=SC2016
-  REASON=$(fm_axi_bounded_run "$CHECK_SECONDS" bash -c '"$@" <&3 2>&1; exit $?' _ "$CHECK" "$@" 3<&0)
+  REASON=$(fm_axi_bounded_run "$CHECK_SECONDS" bash -c '"$@" <&3 2>&1' _ "$CHECK" "$@" 3<&0)
   status=$?
   [ "$status" -ne 0 ] || return 0
   [ "$status" -ne 124 ] || REASON="$CHECK did not finish within $CHECK_SECONDS seconds."
