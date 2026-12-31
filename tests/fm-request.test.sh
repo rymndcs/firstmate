@@ -700,6 +700,7 @@ SH
 SH
   mkfifo "$HOME_DIR/held.pipe"
   OUT=$(cd "$HOME_DIR" && FM_HOME="$HOME_DIR" node --experimental-strip-types --no-warnings --input-type=module 2>&1 <<'JS'
+import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 const home = process.env.FM_HOME;
 const handlers = new Map(), sent = [];
@@ -750,10 +751,17 @@ await emit(...start);
 writeFileSync(`${home}/held`, "go\n");
 await abandoned;
 await expect(1, "a loop that started before an abandoned stop check finished", waiting);
+rmSync(`${home}/held`);
+await emit(...start);
+await emit(...stop);
+execFileSync(`${home}/bin/fm-request.sh`, ["capture"], { input: "Typed during the stop check" });
+sent.length = 0;
+await expect(0, "a request refusal after a clean stop check", end);
+if (!sent.some(message => message.content.includes("Typed during the stop check"))) throw new Error("a message typed during the stop check did not refuse the turn end");
 JS
   ); STATUS=$?
   [ "$STATUS" = 0 ] && [ -z "$OUT" ] || fail "omp inbox checks: $OUT"
-  pass 'omp extension: one inbox check per turn end, repeated whenever the stop check did not cover it'
+  pass 'omp extension: one inbox check per turn end, repeated whenever the stop check did not cover it, and requests always checked'
 }
 
 test_session_start_leads_with_requests() {

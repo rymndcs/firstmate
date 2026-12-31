@@ -2,7 +2,8 @@
 # Opt-in credentialed omp regression for the primary seat: the extension
 # marker in a fresh home, the session lock, the session_stop turn-end guard, the
 # async-job watcher wake, the watcher-arm seatbelt, captain request tracking
-# while the watcher job runs, and away-mode wake injection, all driven through a real interactive omp session.
+# while the watcher job runs, the turn-end event order the extension relies on,
+# and away-mode wake injection, all driven through a real interactive omp session.
 set -u
 
 # shellcheck source=tests/environment-helpers.sh
@@ -96,6 +97,17 @@ request_probe_classified() {
     and any(.[]; .event == "classified" and .id == $id)' "$HOME_DIR/data/captain-messages.jsonl" >/dev/null 2>&1
 }
 
+# The extension skips the inbox check at agent_end when session_stop just did
+# it, so every session_stop must lead straight to agent_end, and a turn that ends
+# beside a running job must reach agent_end without one.
+turn_end_order_holds() {  # <event-log>
+  awk '
+    previous == "session_stop" { if ($1 != "agent_end") exit bad = 1; stops++ }
+    previous == "agent_start" && $0 == "agent_end waiting" { waits++ }
+    { previous = $1 }
+    END { exit bad || !stops || !waits }' "$1"
+}
+
 seatbelt_denied() {
   grep -rqs 'watcher-background' "$SESSIONS"
 }
@@ -148,9 +160,19 @@ mkdir -p "$HOME_DIR/config" "$SESSIONS" "$LAB/shim"
 printf '#!/usr/bin/env bash\nexec %s -L %s "$@"\n' "$TMUX_BIN" "$SOCKET" > "$LAB/shim/tmux"
 chmod +x "$LAB/shim/tmux"
 SHIM="$LAB/shim"
+EVENTS="$LAB/turn-events"
+cat > "$LAB/turn-events.ts" <<TS
+import { appendFileSync } from "node:fs";
+export default function (pi) {
+  const log = (ctx, line) => { if (ctx?.agent?.kind === "main") appendFileSync("$EVENTS", line + "\\n"); };
+  pi.on("agent_start", (_event, ctx) => log(ctx, "agent_start"));
+  pi.on("session_stop", (_event, ctx) => log(ctx, "session_stop"));
+  pi.on("agent_end", (event, ctx) => log(ctx, event.awaitingAsyncWork ? "agent_end waiting" : "agent_end"));
+}
+TS
 
 "$TMUX_BIN" -L "$SOCKET" new-session -d -x 200 -y 60 -s "$SESSION" -c "$PROJECT" \
-  "env FM_HOME='$HOME_DIR' FM_ROOT_OVERRIDE='$PROJECT' FM_POLL=1 FM_SIGNAL_GRACE=0 FM_HEARTBEAT=600 omp --model '$MODEL' --thinking low --approval-mode yolo --session-dir '$SESSIONS' --no-title; printf 'OMP_EXIT=%s\n' \"\$?\"; sleep 300"
+  "env FM_HOME='$HOME_DIR' FM_ROOT_OVERRIDE='$PROJECT' FM_POLL=1 FM_SIGNAL_GRACE=0 FM_HEARTBEAT=600 omp --model '$MODEL' --thinking low --approval-mode yolo --session-dir '$SESSIONS' --no-title -e '$LAB/turn-events.ts'; printf 'OMP_EXIT=%s\n' \"\$?\"; sleep 300"
 
 # The extension's session_start handler records itself before any prompt.
 wait_for "omp did not load .omp/extensions/fm-primary-omp.ts" 120 test -s "$STATE/.omp-extension-loaded"
@@ -210,6 +232,9 @@ wait_for "the typed message was not captured, injected, refused and classified" 
 jq -se 'any(.[]; .customType == "firstmate-requests" and (.content | tostring | contains("LIVE_REQUEST_NOTE")))' \
   "$SESSIONS/"*.jsonl >/dev/null || fail "the open requests never reached omp's session"
 printf 'ok - %s captain requests: captured, shown, refused and classified beside a running watcher job\n' "$OMP_VERSION"
+turn_end_order_holds "$EVENTS" \
+  || fail "$OMP_VERSION changed its turn-end event order: $(tr '\n' ',' < "$EVENTS")"
+printf 'ok - %s turn-end order: session_stop leads straight to agent_end, and a turn beside a running job ends with agent_end alone\n' "$OMP_VERSION"
 
 # 5. Away mode: a wake reaches the idle composer once; a running turn and the
 #    captain's unsent draft both defer it.

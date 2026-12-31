@@ -227,6 +227,11 @@ omp 19.4.9 was run through that live guard on 2026-12-09 with the same model.
 The fresh-home marker, lock, `session_stop` guard, async-job wake and arm seatbelt steps passed, and the new step printed `ok - omp/19.4.9 captain requests: captured, shown, refused and classified beside a running watcher job`.
 The away-mode injection was not reached: this version draws a `Waiting for background job` spinner while the watcher job runs, and `fm_pane_is_busy` read the idle session as busy until the step timed out.
 
+omp 19.8.15 was run through that live guard on 2027-01-01 with the same model.
+It printed the captain requests line again, and the new step printed `ok - omp/19.8.15 turn-end order: session_stop leads straight to agent_end, and a turn beside a running job ends with agent_end alone`.
+The extension relies on that order when it skips the repeated inbox check at `agent_end`.
+The away-mode injection was again not reached: the run stopped with `not ok - omp did not settle after the request turn` while the TUI showed `Waiting for background job`.
+
 Pi 0.81.1 repeated the continuity and clean-exit lifecycle on 2026-07-23 after the Calm presentation changes.
 
 Pi same-process session-transition ownership was verified on 2026-07-27 against the tracked extension with a faithful in-process factory rebind (module cache retained, real arm children):

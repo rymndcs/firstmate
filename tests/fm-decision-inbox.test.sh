@@ -354,6 +354,15 @@ def state_reads():
     for name in ('landing', 'local', 'old-record', 'status-pr'):
         (fleet / f'state/{name}.meta').unlink()
     expect(['building'], 'an actionable hold decides who is read', ('building [key=scope]: Choose scope: choose',))
+    backlog(queued=hold.format('').replace('  Decision key: scope\n', ''))
+    expect(['building'], 'a hold without a key line lost its own id', ('building [key=hold]: Choose scope: choose',))
+    landed = '- [x] building - landed\n'
+    backlog(queued=hold.format(''), done=landed)
+    expect([], 'a landed task is still read as the origin of a hold')
+    worker('building', 'kind=ship\nmode=no-mistakes\nyolo=off\n', 'needs-decision [key=old]: Old question?\nworking: building\n')
+    backlog(done=landed)
+    expect([], 'an old question of a landed task is still read')
+    worker('building', 'kind=ship\nmode=no-mistakes\nyolo=off\n', 'working: building\n')
     backlog(queued='- [ ] first - Not finished\n' + hold.format(' blocked-by: first'))
     expect([], 'a blocked hold still reads its origin')
     backlog(queued=hold.format(''))
