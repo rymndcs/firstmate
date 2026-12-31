@@ -94,6 +94,13 @@ def pr_review():
     del env['INBOX_GH_EXIT']
     (home / 'state/beta.meta').unlink()
     (home / 'state/beta.status').unlink()
+    before = calls.read_text()
+    for yolo, event in (('off', 'working: on it'), ('on', 'done: ready')):
+        meta.write_text(original_meta.replace('yolo=off', 'yolo=' + yolo) + 'pr=https://github.com/example/app/pull/12\n')
+        status.write_text(f'needs-decision [key=scope]: Which scope?\n{event}\n')
+        text = check(2, 'an open question on a PR worker was lost')
+        assert 'alpha [key=scope]' in text and 'merge-go' not in text, (yolo, event, text)
+    assert calls.read_text() == before, 'a PR that needs no landing approval yet was looked up'
     meta.write_text(original_meta)
     status.write_text(original_status)
     review.write_text(json.dumps({'reviewDecision': 'APPROVED'}))
@@ -354,7 +361,7 @@ def state_reads():
     for name in ('landing', 'local', 'old-record', 'status-pr'):
         (fleet / f'state/{name}.meta').unlink()
     expect(['building'], 'an actionable hold decides who is read', ('building [key=scope]: Choose scope: choose',))
-    backlog(queued=hold.format('').replace('  Decision key: scope\n', ''))
+    backlog(queued='- a loose note\n' + hold.format('').replace('  Decision key: scope\n', ''))
     expect(['building'], 'a hold without a key line lost its own id', ('building [key=hold]: Choose scope: choose',))
     landed = '- [x] building - landed\n'
     backlog(queued=hold.format(''), done=landed)
@@ -371,10 +378,24 @@ def state_reads():
         _, text = reads('fm-decision-inbox.sh', 'guard', code=2)
         assert 'FM_SNAPSHOT_TASK_JOBS must be a positive integer' in text, (jobs, text)
     del fleet_env['FM_SNAPSHOT_TASK_JOBS']
-    (fleet / 'bin/fm-crew-state.sh').write_text('#!/usr/bin/env bash\nkill -9 "$(ps -o ppid= -p "$PPID" | tr -d " ")"\n')
+    broken = fleet / 'broken'
+    broken.mkdir()
+    (broken / 'jq').write_text(f'''#!/usr/bin/env bash
+case "$*" in *'"origin\\t'*) exit 1 ;; esac
+exec {shutil.which('jq')} "$@"
+''')
+    (broken / 'jq').chmod(0o755)
+    working_path = fleet_env['PATH']
+    fleet_env['PATH'] = str(broken) + os.pathsep + working_path
     _, text = reads('fm-decision-inbox.sh', 'guard', code=2)
-    assert 'pending waits could not be read' in text, ('a worker whose read died was dropped', text)
-    assert not list(scratch.iterdir()), 'a failed read left temporary files'
+    assert 'pending waits could not be read' in text, ('unreadable hold origins were ignored', text)
+    fleet_env['PATH'] = working_path
+    (fleet / 'bin/fm-crew-state.sh').write_text('#!/usr/bin/env bash\nkill -9 "$(ps -o ppid= -p "$PPID" | tr -d " ")"\n')
+    for jobs in ('1', '40'):
+        fleet_env['FM_SNAPSHOT_TASK_JOBS'] = jobs
+        _, text = reads('fm-decision-inbox.sh', 'guard', code=2)
+        assert 'pending waits could not be read' in text, ('a worker whose read died was dropped', jobs, text)
+        assert not list(scratch.iterdir()), 'a failed read left temporary files'
     print('ok - state reads: 35 records with an empty inbox read no worker; each wait reads only its own worker, once')
 
 def no_waits():
@@ -386,6 +407,11 @@ def no_waits():
         result = subprocess.run([str(cost / 'bin/fm-decision-inbox.sh'), command], env=cost_env, capture_output=True, text=True)
         assert result.returncode == expected, (result.stdout, result.stderr)
         return result.stdout + result.stderr
+    cost_env['TMPDIR'] = str(cost / 'absent')
+    refused = invoke(expected=2)
+    assert 'pending waits could not be read' in refused, 'an unusable temporary folder passed as an empty fleet'
+    assert '/empty' not in refused.replace(str(cost), ''), ('the check went on without its temporary folder', refused)
+    del cost_env['TMPDIR']
     (cost / 'state/gone.meta').symlink_to('missing-meta')
     invoke()
     invoke('context')

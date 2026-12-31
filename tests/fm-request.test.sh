@@ -701,7 +701,7 @@ SH
   mkfifo "$HOME_DIR/held.pipe"
   OUT=$(cd "$HOME_DIR" && FM_HOME="$HOME_DIR" node --experimental-strip-types --no-warnings --input-type=module 2>&1 <<'JS'
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 const home = process.env.FM_HOME;
 const handlers = new Map(), sent = [];
 const schema = new Proxy(() => schema, { get: () => schema });
@@ -711,12 +711,12 @@ const schema = new Proxy(() => schema, { get: () => schema });
   sendMessage(message) { sent.push(message); },
 });
 const ctx = { agent: { kind: "main" }, mode: "rpc", hasPendingMessages: () => false, ui: { notify() {} } };
-const emit = async (event, data = {}) => { for (const handler of handlers.get(event) ?? []) await handler(data, ctx); };
+const emit = async (event, data = {}, from = ctx) => { for (const handler of handlers.get(event) ?? []) await handler(data, from); };
 const answer = { role: "assistant", stopReason: "stop", content: [] };
 const log = `${home}/inbox-checks`;
 const checks = async (...events) => {
   rmSync(log, { force: true });
-  for (const [event, data] of events) await emit(event, data);
+  for (const [event, data, from] of events) await emit(event, data, from);
   return existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").length : 0;
 };
 const start = ["agent_start"], stop = ["session_stop", { stop_hook_active: false, last_assistant_message: answer }];
@@ -728,6 +728,7 @@ const expect = async (count, why, ...events) => {
 };
 await expect(1, "one finished turn", start, stop, end);
 await expect(1, "a turn ending beside a running job", start, waiting);
+await expect(1, "a subagent starting after the stop check", start, stop, ["agent_start", {}, { ...ctx, agent: { kind: "sub" } }], end);
 await expect(2, "a loop that started after the stop check", start, stop, start, waiting);
 await expect(2, "a second end after the stop check was used", start, stop, end, end);
 const failedStop = ["session_stop", { stop_hook_active: false, last_assistant_message: { ...answer, stopReason: "error" } }];
@@ -738,6 +739,9 @@ rmSync(`${home}/killed`);
 writeFileSync(`${home}/broken`, "");
 await expect(2, "a stop check that failed", start, stop, end);
 rmSync(`${home}/broken`);
+chmodSync(`${home}/bin/fm-turnend-guard.sh`, 0o644);
+await expect(1, "a stop check that could not start", start, stop, end);
+chmodSync(`${home}/bin/fm-turnend-guard.sh`, 0o755);
 writeFileSync(`${home}/missing-card`, "");
 if (sent.length) throw new Error("a covered turn was refused");
 await expect(1, "a new question beside a running job", start, waiting);
