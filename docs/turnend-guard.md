@@ -58,7 +58,7 @@ A fresh leftover beacon blocks when the lock is missing, dead, or identity-misma
 
 `FM_STATE_OVERRIDE` wins over `FM_HOME/state`, and `FM_HOME` wins over repository-root `state/`.
 `FM_GUARD_GRACE` controls beacon freshness and defaults to 300 seconds.
-If `jq` is missing or hook stdin is empty, the supervision check allows the stop because it cannot safely read loop-guard fields; the request and inbox checks have already run.
+After the request and inbox checks permit continuation, the supervision check allows the stop when `jq` is missing or hook stdin is empty because it cannot safely read loop-guard fields.
 
 ## Harness integrations
 

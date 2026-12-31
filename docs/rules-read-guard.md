@@ -46,10 +46,11 @@ A failed or truncated read cannot release the action.
 Its executable header owns commands, paths and exit behavior.
 Its Python owner also supplies request injection directly, avoiding a second interpreter and repeated checkout admission.
 It reads `bin/fm-fleet-snapshot.sh --pending-waits`, which selects tasks from the current metadata, status history and backlog before it asks for any worker's current state.
-A task is selected only when its backlog record is not Done and it has an open keyed question, is the origin of an actionable hold, or is a ship without autonomous landing that has a PR or a local branch to land.
+A task is selected only when its backlog record is not Done and it has an open keyed question, is the origin of an actionable hold, or is a ship without autonomous landing that has a PR or uses local-only delivery.
 Current state can only withdraw such a wait, so no other worker's state is read, and an empty inbox with nothing pending reads none.
 Every check collects these records again; there is no second work database or cached verdict.
-A selected task whose record cannot be read fails the check instead of disappearing from it.
+A failed task-row reader fails the snapshot instead of silently omitting that worker.
+The check requires `jq` and a usable temporary directory even when no waits are pending; without either it refuses the turn end with a diagnostic.
 The shared status fold parses retained history in the current shell, retaining whole-stream semantics without a parser subprocess for each line.
 Open worker decisions preserve their keyed identity.
 Actionable durable holds preserve their originating task and decision key only while their origin is in the metadata-backed task inventory, its backlog record is not Done, and its current state is not failed.
