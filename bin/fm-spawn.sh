@@ -174,6 +174,9 @@
 #   FM_ALLOW_OVER_CREW_LIMIT=1 authorizes one deliberate over-limit spawn per
 #   invocation. See docs/configuration.md "Live worker limit" for the cap's
 #   scope, including what it deliberately does not cover.
+# Ticket owner: a ship or scout spawn whose task id, brief branch or saved
+#   ticket files name a ticket the home's check refuses is refused before any
+#   lock, endpoint, worktree or metadata exists (docs/ticket-owner-guard.md).
 # Batch dispatch: pass one or more `id=repo` pairs instead of a single <id> <project>, e.g.
 #     fm-spawn.sh fix-a-k3=projects/foo add-b-q7=projects/bar [--scout]
 #   Each pair re-execs this script in single-task mode, so the single path stays the only
@@ -1025,9 +1028,19 @@ EOF
   return 1
 }
 
+brief_branch() {  # <brief>
+  sed -n 's/^Delivery contract: mode=[^ ]*[[:space:]]\{1,\}branch=\([^ ]*\).*$/\1/p' "$1" | head -n 1
+}
+
 ID=${POS[0]}
 fm_task_id_creation_valid "$ID" || { echo "error: invalid task id" >&2; exit 2; }
 crew_limit_enforce "$ID" "$KIND" || exit 1
+if [ "$KIND" != secondmate ]; then
+  TICKET_BRANCH=
+  [ ! -f "$DATA/$ID/brief.md" ] || TICKET_BRANCH=$(brief_branch "$DATA/$ID/brief.md")
+  FM_HOME="$FM_HOME" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
+    "$SCRIPT_DIR/fm-ticket-owner-check.sh" work "$ID" ${TICKET_BRANCH:+"$TICKET_BRANCH"} || exit 1
+fi
 SPAWN_TASK_LOCK="$STATE/.spawn-$ID.lock"
 if ! fm_lock_try_acquire "$SPAWN_TASK_LOCK"; then
   echo "error: another spawn is already creating task $ID" >&2
@@ -1585,7 +1598,7 @@ if [ "$KIND" = ship ]; then
   # than taking a second flag that could disagree with the worker's instructions)
   # keeps them from drifting apart. Absent means the default, and nothing is
   # recorded, so a non-Linear task's metadata stays byte-identical.
-  BRIEF_BRANCH=$(sed -n 's/^Delivery contract: mode=[^ ]*[[:space:]]\{1,\}branch=\([^ ]*\).*$/\1/p' "$BRIEF" | head -n 1)
+  BRIEF_BRANCH=$(brief_branch "$BRIEF")
   # Linear-tracked work is dispatched on the branch name Linear published for
   # the issue, and bin/fm-linear.sh resolves the issue from that recorded name
   # alone. A brief that names an issue while recording no branch is therefore an

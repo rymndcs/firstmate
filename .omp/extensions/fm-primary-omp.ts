@@ -9,6 +9,7 @@
 //   session_stop  -> bin/fm-turnend-guard.sh (docs/turnend-guard.md)
 //   input, before_agent_start, message_end, tool_result, agent_end
 //                 -> bin/fm-request.sh, captain request tracking
+//   assistant_message -> bin/fm-ticket-owner-check.sh (docs/ticket-owner-guard.md)
 // omp runs no .claude/settings.json command hooks, so these are the only
 // firstmate hooks an omp primary gets.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
@@ -549,6 +550,20 @@ function registerRequestTracking(pi: ExtensionAPI, loops: Loops) {
   });
 }
 
+function registerTicketOwnerCheck(pi: ExtensionAPI) {
+  pi.on("assistant_message", async (event, ctx) => {
+    if (!isMainAgent(ctx)) return;
+    const { stdout } = await run("fm-ticket-owner-check.sh", ["message"], JSON.stringify(event.message.content));
+    if (!stdout) return;
+    const { content, ask } = JSON.parse(stdout);
+    if (ask) {
+      pi.sendMessage({ customType: "firstmate-ticket-owner-refusal", content: ask, display: false, attribution: "agent" },
+        { deliverAs: "steer", triggerTurn: true });
+    }
+    return { content };
+  });
+}
+
 function registerRulesRead(pi: ExtensionAPI) {
   const hook = (ctx: ExtensionContext, payload: Record<string, unknown>) => run("fm-rules-read-pretool-check.sh", ["--claude"], JSON.stringify({
     session_id: ctx?.sessionManager?.getSessionId?.(), cwd: ctx?.cwd || fmHome, ...payload,
@@ -584,6 +599,7 @@ export default function (pi: ExtensionAPI) {
   const loops: Loops = { current: { inboxChecked: false } };
   registerRequestTracking(pi, loops);
   registerRulesRead(pi);
+  registerTicketOwnerCheck(pi);
   const reset = registerWatchReset(pi, root, fmHome, state);
   pi.on("session_start", (_event, ctx) => {
     // omp rebinds extensions into every subagent session; only the main agent

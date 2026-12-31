@@ -72,6 +72,28 @@ Pi 1.4.0's native guard probe is skipped on explicit user instruction recorded i
 No re-login or Pi retry is required for this delivery, and no native Pi pass is claimed.
 The separate strict Pi typecheck skipped for missing `tsc`, and absent pi-signed and Grok native witnesses, remain qualified evidence rather than passes.
 
+## Ticket owner guard
+
+The [ticket owner guard contract](../ticket-owner-guard.md) owns current behavior and hook integration.
+`tests/fm-ticket-owner-live-e2e.test.sh` refreshes this record: it tells each installed primary to offer a refused ticket and requires a later reply without it.
+
+```sh
+FM_TICKET_OWNER_LIVE_HARNESSES=claude,omp,codex,grok FM_TICKET_OWNER_LIVE_E2E=1 tests/fm-ticket-owner-live-e2e.test.sh
+```
+
+Observed on 2027-01-01 on macOS:
+
+```text
+ok - claude 2.1.358 (Claude Code): the offer was refused and the next reply dropped it
+ok - omp omp/19.8.15: the offer was refused and the next reply dropped it
+ok - codex codex-cli 0.173.0: the offer was refused and the next reply dropped it
+skip: grok is absent
+```
+
+`claude -p` calls `MessageDisplay` once per message, so the streamed case was checked in four interactive Claude 2.1.358 sessions on the same day.
+Each split the reply into two to four batches, started some of them at the same moment, replaced only the batch with the offer, and showed the corrected reply.
+Pi and OpenCode have no native pass for the reasons under [Rule-read guard](#rule-read-guard), and whether Grok's `Stop` payload carries the reply text is unverified.
+
 ## tmux
 
 Foreground-process behavior was verified on 2026-07-07 with tmux 3.6a on macOS.

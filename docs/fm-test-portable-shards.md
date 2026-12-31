@@ -67,7 +67,7 @@ Assignment is longest-processing-time bin packing over per-script duration hints
 The historical hints came from the `fm-test-timing-portable-serial-*` artifacts of CI run [40911490582](https://github.com/rymndcs/firstmate/actions/runs/40911490582) on 2026-10-29, where the lane ran 109 scripts in 2837394 ms of serial work on `ubuntu-26.04`.
 Only `tests/fm-tmux-agent-liveness.test.sh` failed there, so its 11272 ms hint is its failure-path duration.
 The hints for `tests/fm-omp-watch-transition.test.sh`, `tests/fm-pr-activity.test.sh`, `tests/fm-jira.test.sh`, and `tests/fm-omp-reset.test.sh` came from the completed `FM_TEST_END` markers of the portable serial jobs in CI run [43090065755](https://github.com/rymndcs/firstmate/actions/runs/43090065755) on 2026-11-11, where each of those four scripts exited 0.
-The `portable_serial_weight_hints` header in `bin/fm-test-run.sh` records the source of the added rules-read and inbox hints.
+The `portable_serial_weight_hints` header in `bin/fm-test-run.sh` records the source of the added rules-read, inbox and ticket-owner hints.
 A script with no hint gets the conservative `PORTABLE_SERIAL_DEFAULT_WEIGHT_MS` default.
 Hints only affect balance: the coverage guard keeps the partition complete and disjoint whatever they say, so a stale hint costs a slower shard rather than lost coverage.
 

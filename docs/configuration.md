@@ -346,6 +346,15 @@ Secondmate homes inherit this file from the primary and each enforces its own co
 Each task's validation pipeline also spawns its own reviewer agents, which no spawn gate observes.
 A limit of 3 workers is a limit on workers, not a limit on agents or processes.
 
+## Ticket owner check (config/ticket-owner-check)
+
+`config/ticket-owner-check` is an optional local, gitignored executable that decides whether this home may work on or offer a ticket.
+It holds everything private about the tracker, including its login and whose tickets pass; nothing tracked here names either.
+An absent file means no check.
+`bin/fm-ticket-owner-check.sh --help` owns how the file is called and what its exit codes mean, and [ticket-owner-guard.md](ticket-owner-guard.md) owns where it is asked.
+Keep it fast, and give its own network reads a deadline below 20 seconds, because replies wait for it.
+Secondmate homes do not inherit this file.
+
 ## Ship review step (config/ship-review.md / config/ship-review-gate)
 
 A home that requires a review process on every ship task configures it here, so the step reaches every task mechanically rather than depending on firstmate remembering to write it into each set of instructions.
