@@ -294,7 +294,9 @@ def new_home(name):
 def state_reads():
     """Only workers that can hold a wait are asked for their state, once per check."""
     fleet, fleet_env = new_home('state-reads')
-    asked = fleet / 'state-reads'
+    asked, scratch = fleet / 'state-reads', fleet / 'scratch'
+    scratch.mkdir()
+    fleet_env['TMPDIR'] = str(scratch)
     resolved = 'needs-decision [key=scope]: Which scope?\nresolved [key=scope]: use A\ndone: PR ready\n'
     pr = 'pr=https://github.com/example/app/pull/12\n'
 
@@ -319,6 +321,7 @@ def state_reads():
             assert got == sorted(names), (why, script, args, got)
             assert all(wait in text for wait in waits), (why, script, text)
             assert waits or 'OPEN QUESTIONS' not in text, (why, script, text)
+            assert not list(scratch.iterdir()), (why, script, 'left temporary files')
 
     backlog()
     for i in range(31):
@@ -354,9 +357,15 @@ def state_reads():
     backlog(queued='- [ ] first - Not finished\n' + hold.format(' blocked-by: first'))
     expect([], 'a blocked hold still reads its origin')
     backlog(queued=hold.format(''))
+    for jobs in ('0', 'many'):
+        fleet_env['FM_SNAPSHOT_TASK_JOBS'] = jobs
+        _, text = reads('fm-decision-inbox.sh', 'guard', code=2)
+        assert 'FM_SNAPSHOT_TASK_JOBS must be a positive integer' in text, (jobs, text)
+    del fleet_env['FM_SNAPSHOT_TASK_JOBS']
     (fleet / 'bin/fm-crew-state.sh').write_text('#!/usr/bin/env bash\nkill -9 "$(ps -o ppid= -p "$PPID" | tr -d " ")"\n')
     _, text = reads('fm-decision-inbox.sh', 'guard', code=2)
     assert 'pending waits could not be read' in text, ('a worker whose read died was dropped', text)
+    assert not list(scratch.iterdir()), 'a failed read left temporary files'
     print('ok - state reads: 35 records with an empty inbox read no worker; each wait reads only its own worker, once')
 
 def no_waits():

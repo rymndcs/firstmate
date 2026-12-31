@@ -695,9 +695,12 @@ SH
 #!/usr/bin/env bash
 "${0%/*}/fm-decision-inbox.sh" guard
 [ ! -e "$FM_HOME/killed" ] || kill -9 $$
+[ ! -p "$FM_HOME/held" ] || read -r _ < "$FM_HOME/held"
+[ ! -e "$FM_HOME/broken" ] || exit 1
 SH
+  mkfifo "$HOME_DIR/held.pipe"
   OUT=$(cd "$HOME_DIR" && FM_HOME="$HOME_DIR" node --experimental-strip-types --no-warnings --input-type=module 2>&1 <<'JS'
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 const home = process.env.FM_HOME;
 const handlers = new Map(), sent = [];
 const schema = new Proxy(() => schema, { get: () => schema });
@@ -731,10 +734,22 @@ await expect(2, "a stop after a failed turn, which skips the inbox", start, fail
 writeFileSync(`${home}/killed`, "");
 await expect(2, "a stop check that was killed", start, stop, end);
 rmSync(`${home}/killed`);
+writeFileSync(`${home}/broken`, "");
+await expect(2, "a stop check that failed", start, stop, end);
+rmSync(`${home}/broken`);
 writeFileSync(`${home}/missing-card`, "");
 if (sent.length) throw new Error("a covered turn was refused");
 await expect(1, "a new question beside a running job", start, waiting);
 if (!sent.some(message => message.content.includes("Missing inbox card"))) throw new Error("a missing card did not refuse the turn end");
+rmSync(`${home}/missing-card`);
+renameSync(`${home}/held.pipe`, `${home}/held`);
+await emit(...start);
+const abandoned = emit(...stop);
+await emit("agent_end", { messages: [{ ...answer, stopReason: "aborted" }] });
+await emit(...start);
+writeFileSync(`${home}/held`, "go\n");
+await abandoned;
+await expect(1, "a loop that started before an abandoned stop check finished", waiting);
 JS
   ); STATUS=$?
   [ "$STATUS" = 0 ] && [ -z "$OUT" ] || fail "omp inbox checks: $OUT"

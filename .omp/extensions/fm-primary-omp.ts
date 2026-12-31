@@ -20,8 +20,10 @@ import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 
 type LockOwnership = "owned" | "missing" | "other";
 type RunResult = { code: number; exited: boolean; stdout: string; stderr: string };
-// Whether session_stop already ran the inbox check for the loop that is ending.
-type LoopEnd = { inboxChecked: boolean };
+// One record per agent loop: whether session_stop already ran its inbox check.
+// omp can abandon a slow session_stop, so a late result must reach only its own loop.
+type Loop = { inboxChecked: boolean };
+type Loops = { current: Loop };
 
 const extensionFile = fileURLToPath(import.meta.url);
 const root = resolve(dirname(extensionFile), "../..");
@@ -451,7 +453,7 @@ const ompOnlyCommand = new RegExp(`^/(?:fm-reset(?: |$)|(?:${[
 // omp's events onto it. Text is recorded when typed, before omp can queue or
 // drop it. A command-line prompt is recorded at delivery because omp never
 // sends it through the input event. "!" lines are shell commands.
-function registerRequestTracking(pi: ExtensionAPI, loopEnd: LoopEnd) {
+function registerRequestTracking(pi: ExtensionAPI, loops: Loops) {
   const customType = "firstmate-requests";
   let inputSeen = false;
   let prepared: string | undefined;
@@ -526,12 +528,12 @@ function registerRequestTracking(pi: ExtensionAPI, loopEnd: LoopEnd) {
   // stay unclassified and the next turn is refused instead. When session_stop did
   // run, omp emits agent_end right after it, so the inbox is not checked again.
   pi.on("agent_start", (_event, ctx) => {
-    if (isMainAgent(ctx)) loopEnd.inboxChecked = false;
+    if (isMainAgent(ctx)) loops.current = { inboxChecked: false };
   });
   pi.on("agent_end", async (event, ctx) => {
     if (!isMainAgent(ctx)) return;
-    const { inboxChecked } = loopEnd;
-    loopEnd.inboxChecked = false;
+    const { inboxChecked } = loops.current;
+    loops.current = { inboxChecked: false };
     prepared = undefined;
     if (event.willContinue && !event.awaitingAsyncWork) return;
     const last = event.messages.findLast(message => message.role === "assistant");
@@ -579,8 +581,8 @@ export default function (pi: ExtensionAPI) {
     }) + "\n", { mode: 0o600, flag: "wx" });
     renameSync(temporary, file);
   });
-  const loopEnd: LoopEnd = { inboxChecked: false };
-  registerRequestTracking(pi, loopEnd);
+  const loops: Loops = { current: { inboxChecked: false } };
+  registerRequestTracking(pi, loops);
   registerRulesRead(pi);
   const reset = registerWatchReset(pi, root, fmHome, state);
   pi.on("session_start", (_event, ctx) => {
@@ -626,10 +628,11 @@ export default function (pi: ExtensionAPI) {
   // the guard's default one-block loop guard applies unchanged.
   pi.on("session_stop", async (event, ctx) => {
     if (reset.pending(ctx)) return {};
+    const loop = loops.current;
     const payload = JSON.stringify({ stop_hook_active: event.stop_hook_active === true });
     const failed = event.last_assistant_message?.stopReason === "error";
     const result = await run("fm-turnend-guard.sh", failed ? ["--omp", "--turn-failed"] : ["--omp"], payload);
-    loopEnd.inboxChecked = !failed && result.exited && result.code === 0;
+    loop.inboxChecked = !failed && result.exited && result.code === 0;
     if (result.code !== 2) {
       if (result.stderr.trim()) ctx?.ui?.notify(result.stderr.trim(), "error");
       return {};
