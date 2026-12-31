@@ -128,7 +128,7 @@ withheld() {
 check_unfinished_message() {  # <blocks> <text>
   local kept
   check_passes chat 1 <<<"$2" && return 0
-  kept="$SHOWN/turn-$(find "$SHOWN" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l | tr -d ' ')"
+  kept="$SHOWN/turn-$(printf '%06d' "$(find "$SHOWN" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l)")"
   mkdir -p "$kept"
   printf '%s' "$2" > "$kept/0"
   [ "$(refusals)" -lt "$MAX_REFUSALS" ] || return 0

@@ -127,7 +127,7 @@ export default function (pi: ExtensionAPI) {
   });
   pi.on("message_end", async (event) => {
     const { message } = event;
-    if (message.role !== "assistant") return;
+    if (message.role !== "assistant" || message.stopReason === "aborted" || message.stopReason === "error") return;
     const { stdout } = await runChecker("fm-ticket-owner-check.sh", undefined, JSON.stringify(message.content), ["message"]);
     if (!stdout) return;
     const { content, ask } = JSON.parse(stdout);

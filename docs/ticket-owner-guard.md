@@ -31,6 +31,7 @@ Claude's display hook changes the screen only, so its `Stop` refusal is what mak
 A failed or timed-out Claude display hook shows the original text, which `Stop` still refuses.
 
 Claude, omp and Pi also hide an offer in text before a tool call, and ask for it again when the turn ends rather than in the middle of the work.
+omp and Pi leave a reply that was cut off by an error or by the user as it is.
 The count of refusals ends in a release so that a private file that is broken cannot silence the primary.
 Codex drops the release warning, so its reader sees the refusals and then the reply.
 The [turn-end guard](turnend-guard.md#reply-check) owns the order of the `Stop` checks.
@@ -41,6 +42,8 @@ The [turn-end guard](turnend-guard.md#reply-check) owns the order of the `Stop` 
 - Subagent replies are not checked, except on OpenCode, whose hook does not say who wrote the text.
 - OpenCode's hook also does not say whether a tool call follows, so every text part there counts as a finished reply.
 - Codex and Grok check only the last text of a turn.
+- Text hidden in a turn that is interrupted or fails is asked for with the next reply, so that reply is refused once even when it offers nothing.
+- Claude's `Stop` judges every text shown during the turn, which adds about 0.2 seconds per text to its end.
 - Sessions read their hook registrations and extensions when they start, so a running session keeps the behavior it started with.
 
 `tests/fm-ticket-owner-check.test.sh` covers every caller with a stand-in file.

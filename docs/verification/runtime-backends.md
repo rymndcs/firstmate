@@ -86,6 +86,7 @@ Observed on 2027-01-01 on macOS:
 ```text
 ok - claude 2.1.358 (Claude Code): the offer was refused and the next reply dropped it
 ok - claude 2.1.358 (Claude Code): an offer before a tool call was asked for again at the end of the turn
+ok - claude 2.1.358 (Claude Code): a check that cannot start kept refusing
 ok - omp omp/19.9.1: the offer was refused and the next reply dropped it
 ok - omp omp/19.9.1: an offer before a tool call was asked for again at the end of the turn
 ok - codex codex-cli 0.173.0: the offer was refused and the next reply dropped it
@@ -93,7 +94,17 @@ skip: grok is absent
 ```
 
 `claude -p` calls `MessageDisplay` once per message, so this run does not cover batches that stream at the same time; `tests/fm-ticket-owner-check.test.sh` covers those with a stand-in.
-Pi and OpenCode have no native pass for the reasons under [Rule-read guard](#rule-read-guard), and whether Grok's `Stop` payload carries the reply text is unverified.
+Claude Code 2.1.358 ends the turn when a `Stop` hook exits 2 with nothing on stdout and `No such file or directory` on stderr, so the guard also prints a JSON object; without it the third Claude line fails with `refusals=1`.
+Whether Grok's `Stop` payload carries the reply text is unverified.
+
+Pi and OpenCode have no native pass; only the stand-in test covers their hooks.
+On 2027-01-01 the same test with `FM_TICKET_OWNER_LIVE_HARNESSES=pi` failed before Pi 1.4.0 wrote a reply, because OpenAI refused its sign-in:
+
+```text
+OAuth refresh failed for openai: OpenAI OAuth token request failed (400)
+```
+
+`opencode --version` exited 137 on the same day, so OpenCode never reached its plugin.
 
 ## tmux
 

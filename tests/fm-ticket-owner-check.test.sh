@@ -184,6 +184,12 @@ test_stop_refuses_an_offer_three_times_at_most() {
   expect_code 2 "$STATUS" 'a clean reply did not restart the count'
   stop 'Start T-9?' --claude --turn-failed
   expect_code 0 "$STATUS" 'a failed turn was refused for its reply'
+  rm -f "${HOME_DIR:?}"/state/.ticket-owner-refusals
+  printf '#!/no/such/interpreter\n' | stand_in
+  OUT=$(payload 'T-1 is done.' | in_home "$HOME_DIR/bin/fm-turnend-guard.sh" --claude 2>/dev/null)
+  STATUS=$?
+  expect_code 2 "$STATUS" 'a check that cannot start let a reply through'
+  printf '%s' "$OUT" | jq -e 'type == "object"' >/dev/null || fail "Claude would take the refusal for a missing hook: $OUT"
   pass 'turn-end guard: refuses an offer, at most three times in a row, then says so'
 }
 
@@ -354,6 +360,8 @@ test_claude_keeps_each_messages_lines_apart() {
   : > "$CALLS"
   show first 1 $'- T-1 lists\n'
   assert_contains "$(cat "$CALLS")" $'chat 2 Ready to start:\n- T-1 lists' 'the next message erased the lines of one still being shown'
+  show ../../escaped 0 'T-1 is done.'
+  assert_absent "$HOME_DIR/escaped" 'a message id chose where its lines were written'
   pass 'Claude display: messages shown close together keep their own lines'
 }
 
@@ -436,6 +444,15 @@ for (const [name, file, event, unwrap] of [
   prompt(sent[0].text, name);
   check(sent[0].text.includes("Take T-9 too?") && sent[0].text.includes("Bye."), `${name} did not ask for everything the turn said`);
   check(!unwrap(await emit(event, { message: say("Bye.") })) && sent.length === 1, `${name} asked twice for the hidden text`);
+  sent.length = 0;
+  for (const stopReason of ["aborted", "error"]) {
+    check(!unwrap(await emit(event, { message: { ...say("Start T-9?"), stopReason } })) && !sent.length, `${name} judged a reply that ended with ${stopReason}`);
+  }
+  const parts = Array.from({ length: 12 }, (_, part) => `T-9 part ${part}.`);
+  for (const part of parts) await emit(event, { message: midway(part) });
+  await emit(event, { message: say("Bye.") });
+  check(parts.every((part, index) => !index || sent[0].text.indexOf(parts[index - 1]) < sent[0].text.indexOf(part)), `${name} asked for the hidden texts out of order`);
+  check(!unwrap(await emit(event, { message: say("Bye.") })), `${name} kept the hidden texts`);
   if (name === "omp") {
     check(!await emit(event, { message: say("Start T-9?") }, { ...ctx, agent: { kind: "sub" } }), "omp checked a subagent");
   } else {

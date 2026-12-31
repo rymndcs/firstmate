@@ -552,7 +552,8 @@ function registerRequestTracking(pi: ExtensionAPI, loops: Loops) {
 
 function registerTicketOwnerCheck(pi: ExtensionAPI) {
   pi.on("assistant_message", async (event, ctx) => {
-    if (!isMainAgent(ctx)) return;
+    const { stopReason } = event.message;
+    if (!isMainAgent(ctx) || stopReason === "aborted" || stopReason === "error") return;
     const { stdout } = await run("fm-ticket-owner-check.sh", ["message"], JSON.stringify(event.message.content));
     if (!stdout) return;
     const { content, ask } = JSON.parse(stdout);

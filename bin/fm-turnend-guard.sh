@@ -121,6 +121,9 @@ if [ "$TURN_FAILED" -eq 0 ]; then
     REPLY_REASON=$(printf '%s\n' "$REPLY_TEXT" | "$SCRIPT_DIR/fm-ticket-owner-check.sh" reply 2>&1) || {
       : > "$STATE/.turnend-request-refused"
       printf '%s\n' "$REPLY_REASON" >&2
+      # With nothing on stdout, Claude takes "No such file" on stderr for a
+      # missing hook and ends the turn.
+      [ "$CLAUDE_MODE" -eq 0 ] || echo '{"suppressOutput":true}'
       exit 2
     }
     if [ -n "$REPLY_REASON" ]; then
