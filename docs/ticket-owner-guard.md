@@ -39,8 +39,9 @@ The [turn-end guard](turnend-guard.md#reply-check) owns the order of the `Stop` 
 ## Limits
 
 - Text that a tool writes elsewhere, such as a steer to a running worker, is not a reply and is not checked.
-- Subagent replies are not checked, except on OpenCode, whose hook does not say who wrote the text.
+- Subagent replies are not checked, except on OpenCode, whose hook does not distinguish them or compaction summaries from primary replies.
 - OpenCode's hook also does not say whether a tool call follows, so every text part there counts as a finished reply.
+- OpenCode can still ask again for a refused reply that has already been replaced.
 - Codex and Grok check only the last text of a turn.
 - Text hidden in a turn that is interrupted or fails is asked for with the next reply, so that reply is refused once even when it offers nothing.
 - Claude's `Stop` judges every text shown during the turn, which adds about 0.2 seconds per text to its end.
