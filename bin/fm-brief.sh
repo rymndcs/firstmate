@@ -112,6 +112,9 @@
 # as a directory or FIFO, refuse the scaffold.
 # Local rule files are never copied into worktrees or committed.
 # Refuses to overwrite an existing brief.
+# A ship or scout brief whose task id, --branch or saved ticket files name a
+# ticket the home's ticket owner check refuses is refused before anything is
+# created (docs/ticket-owner-guard.md).
 #
 # Ship review step: when this home configures config/ship-review.md, every ship
 # brief includes the bundled role launcher and that file's review policy,
@@ -314,6 +317,9 @@ fi
 
 BRIEF="$DATA/$ID/brief.md"
 [ -e "$BRIEF" ] && { echo "error: $BRIEF already exists" >&2; exit 1; }
+if [ "$KIND" != secondmate ]; then
+  FM_HOME="$FM_HOME" FM_DATA_OVERRIDE="$DATA" "$SCRIPT_DIR/fm-ticket-owner-check.sh" work "$ID" ${BRANCH_ARG:+"$BRANCH_ARG"} || exit 1
+fi
 mkdir -p "$DATA/$ID"
 
 shell_quote() {

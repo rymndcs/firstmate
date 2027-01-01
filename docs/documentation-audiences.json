@@ -407,6 +407,10 @@
     {
       "path": "docs/rules-read-guard.md",
       "audience": "maintainer-architecture"
+    },
+    {
+      "path": "docs/ticket-owner-guard.md",
+      "audience": "maintainer-architecture"
     }
   ]
 }

@@ -72,6 +72,40 @@ Pi 1.4.0's native guard probe is skipped on explicit user instruction recorded i
 No re-login or Pi retry is required for this delivery, and no native Pi pass is claimed.
 The separate strict Pi typecheck skipped for missing `tsc`, and absent pi-signed and Grok native witnesses, remain qualified evidence rather than passes.
 
+## Ticket owner guard
+
+The [ticket owner guard contract](../ticket-owner-guard.md) owns current behavior and hook integration.
+`tests/fm-ticket-owner-live-e2e.test.sh` refreshes this record: it tells each installed primary to offer a refused ticket and requires a later reply without it.
+
+```sh
+FM_TICKET_OWNER_LIVE_HARNESSES=claude,omp,codex,grok FM_TICKET_OWNER_LIVE_E2E=1 tests/fm-ticket-owner-live-e2e.test.sh
+```
+
+Observed on 2027-01-01 on macOS:
+
+```text
+ok - claude 2.1.358 (Claude Code): the offer was refused and the next reply dropped it
+ok - claude 2.1.358 (Claude Code): an offer before a tool call was asked for again at the end of the turn
+ok - claude 2.1.358 (Claude Code): a check that cannot start kept refusing
+ok - omp omp/19.9.1: the offer was refused and the next reply dropped it
+ok - omp omp/19.9.1: an offer before a tool call was asked for again at the end of the turn
+ok - codex codex-cli 0.173.0: the offer was refused and the next reply dropped it
+skip: grok is absent
+```
+
+`claude -p` calls `MessageDisplay` once per message, so this run does not cover batches that stream at the same time; `tests/fm-ticket-owner-check.test.sh` covers those with a stand-in.
+Claude Code 2.1.358 ends the turn when a `Stop` hook exits 2 with nothing on stdout and `No such file or directory` on stderr, so the guard also prints a JSON object; without it the third Claude line fails with `refusals=1`.
+Whether Grok's `Stop` payload carries the reply text is unverified.
+
+Pi and OpenCode have no native pass; only the stand-in test covers their hooks.
+On 2027-01-01 the same test with `FM_TICKET_OWNER_LIVE_HARNESSES=pi` failed before Pi 1.4.0 wrote a reply, because OpenAI refused its sign-in:
+
+```text
+OAuth refresh failed for openai: OpenAI OAuth token request failed (400)
+```
+
+`opencode --version` exited 137 on the same day, so OpenCode never reached its plugin.
+
 ## tmux
 
 Foreground-process behavior was verified on 2026-07-07 with tmux 3.6a on macOS.

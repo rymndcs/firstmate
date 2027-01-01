@@ -83,9 +83,9 @@ function runGuard(): Promise<{ code: number; stderr: string }> {
 // pi.on("tool_call", ...) can block (verified 2026-07-09 against pi 0.80.5:
 // returning {block: true} prevents the bash command from running). Each owner
 // script owns its own decision and is inert outside the real primary checkout.
-function runChecker(script: string, command?: string, payload?: string): Promise<{ code: number; stderr: string; stdout: string }> {
+function runChecker(script: string, command?: string, payload?: string, args = command === undefined ? ["--claude"] : ["--command", command]): Promise<{ code: number; stderr: string; stdout: string }> {
   return new Promise((resolveResult) => {
-    const child = spawn(`${root}/bin/${script}`, command === undefined ? ["--claude"] : ["--command", command], {
+    const child = spawn(`${root}/bin/${script}`, args, {
       stdio: ["pipe", "pipe", "pipe"],
     });
     let stderr = "";
@@ -124,6 +124,15 @@ export default function (pi: ExtensionAPI) {
   pi.on("tool_result", async (event, ctx) => {
     await rules(ctx, { hook_event_name: "PostToolUse", tool_name: event.toolName, tool_input: event.input, tool_use_id: event.toolCallId,
       tool_response: { content: event.content, isError: event.isError } });
+  });
+  pi.on("message_end", async (event) => {
+    const { message } = event;
+    if (message.role !== "assistant" || message.stopReason === "aborted" || message.stopReason === "error") return;
+    const { stdout } = await runChecker("fm-ticket-owner-check.sh", undefined, JSON.stringify(message.content), ["message"]);
+    if (!stdout) return;
+    const { content, ask } = JSON.parse(stdout);
+    if (ask) pi.sendUserMessage(ask, { deliverAs: "steer" });
+    return { message: { ...message, content } };
   });
   pi.on?.("session_start", (event) => {
     const reason = String((event as { reason?: unknown }).reason ?? "");

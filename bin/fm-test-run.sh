@@ -183,6 +183,7 @@ family_for_basename() {
     fm-omp-reset.test.sh|fm-omp-reset-submit.test.sh|\
     fm-arm-pretool-check.test.sh|fm-ask-user-authority.test.sh|\
     fm-ask-user-pretool-check.test.sh|fm-rules-read-pretool-check.test.sh|fm-decision-inbox.test.sh|\
+    fm-ticket-owner-check.test.sh|\
     fm-brief.test.sh|fm-vendor-auth-probe.test.sh|\
     fm-calm-pi-extension.test.sh|fm-cd-pretool-check.test.sh|fm-process-pretool-check.test.sh|\
     fm-composer-ghost.test.sh|fm-composer-lib.test.sh|\
@@ -233,7 +234,7 @@ family_for_basename() {
     fm-afk-omp-herdr-live-e2e.test.sh|fm-afk-desktop-live-e2e.test.sh|fm-afk-desktop-policy-live-e2e.test.sh|fm-afk-pi-herdr-return-e2e.test.sh|fm-ask-user-gate-live-e2e.test.sh|\
     fm-codex-continuity-live-e2e.test.sh|fm-grok-continuity-live-e2e.test.sh|\
     fm-grok-stop-live-e2e.test.sh|fm-harness-liveness-drift-live-e2e.test.sh|fm-review-round-live-e2e.test.sh|\
-    fm-omp-reset-live-e2e.test.sh|fm-process-guard-live-e2e.test.sh|fm-rules-read-live-e2e.test.sh|\
+    fm-omp-reset-live-e2e.test.sh|fm-process-guard-live-e2e.test.sh|fm-rules-read-live-e2e.test.sh|fm-ticket-owner-live-e2e.test.sh|\
     fm-omp-herdr-live-e2e.test.sh|fm-omp-primary-live-e2e.test.sh|fm-opencode-primary-live-e2e.test.sh|fm-pi-primary-live-e2e.test.sh|\
     fm-quota-array-dispatch-live-e2e.test.sh|fm-send-secondmate-marker-herdr-e2e.test.sh)
       printf '%s\n' live-harness-optin
@@ -414,7 +415,8 @@ list_portable_serial() {
 # artifact recorded in docs/fm-test-portable-shards.md. These are balance hints
 # only: the shard partition stays complete and disjoint whatever they say, so a
 # stale hint costs balance rather than coverage. That doc owns the refresh
-# procedure. New rules-read/inbox hints are from the 2026-12-16 local macOS run;
+# procedure. New rules-read/inbox hints are from the 2026-12-16 local macOS run,
+# and the ticket-owner hints from the 2027-01-01 one;
 # its live-harness hint measures the default opt-out path used by portable CI.
 portable_serial_weight_hints() {
   cat <<'EOF'
@@ -520,6 +522,8 @@ tests/fm-task-delivery.test.sh 11947
 tests/fm-teardown-endpoint-safety.test.sh 1786
 tests/fm-teardown.test.sh 142292
 tests/fm-test-isolation-proof.test.sh 575
+tests/fm-ticket-owner-check.test.sh 10776
+tests/fm-ticket-owner-live-e2e.test.sh 20
 tests/fm-tmux-agent-liveness.test.sh 11272
 tests/fm-trace-context-lib.test.sh 288
 tests/fm-trace-context-spawn.test.sh 36205
@@ -1104,6 +1108,10 @@ families_for_changed_path() {
         families_for_test_reference "$(basename "$path")" \
           || printf '%s\n' "__unmapped__:$path"
       fi
+      ;;
+    tests/codex_hook_trust.py)
+      families_for_test_reference "$(basename "$path" .py)" \
+        || printf '%s\n' "__unmapped__:$path"
       ;;
     tests/*)
       printf '%s\n' "__unmapped__:$path"

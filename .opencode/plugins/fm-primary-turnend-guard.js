@@ -6,6 +6,7 @@ import { encodeFirstmateOperationalInput } from "./lib/fm-operational-input.js";
 const COORDINATOR_KEY = "__firstmateOpenCodeWatchArm";
 
 let skipNextIdle = false;
+const refusedReplies = new Map();
 
 function runProcess(command, args, input = "") {
   return new Promise((resolve) => {
@@ -58,15 +59,32 @@ export const FmPrimaryTurnendGuard = async ({ client, directory, worktree }) => 
   const root = worktree ? resolvePath(worktree) : await resolveRoot(directory);
 
   return {
+    "experimental.text.complete": async ({ sessionID }, output) => {
+      const { stdout } = await runProcess(`${root}/bin/fm-ticket-owner-check.sh`, ["message"], JSON.stringify([{ type: "text", text: output.text }]));
+      if (!stdout) return;
+      const { content, ask } = JSON.parse(stdout);
+      output.text = content[0].text;
+      if (ask) refusedReplies.set(sessionID, ask);
+    },
     event: async ({ event }) => {
       if (event.type !== "session.idle") return;
+
+      const sessionID = event.properties?.sessionID;
+      const ask = refusedReplies.get(sessionID);
+      if (ask) {
+        try {
+          await client.session.promptAsync({ path: { id: sessionID }, body: { parts: [{ type: "text", text: ask }] } });
+          refusedReplies.delete(sessionID);
+        } catch {
+        }
+        return;
+      }
 
       if (skipNextIdle) {
         skipNextIdle = false;
         return;
       }
 
-      const sessionID = event.properties?.sessionID;
       if (!sessionID) return;
 
       if (await letWatchArmRun(sessionID, client)) return;

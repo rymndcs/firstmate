@@ -15,37 +15,16 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 
 root = Path(os.environ['RULES_LIVE_ROOT'])
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(root / 'tests'))
+from codex_hook_trust import trust_project_hooks
+
 selected = os.environ.get('FM_RULES_READ_LIVE_HARNESSES', 'claude,omp,pi,pi-signed,codex,opencode,grok').split(',')
 checked, failed = 0, []
-
-
-def codex_inventory(executable, lab, env):
-    server = subprocess.Popen([executable, 'app-server', '--stdio'], cwd=lab, env=env,
-                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-
-    def request(identifier, method, params):
-        server.stdin.write(json.dumps(dict(id=identifier, method=method, params=params)) + '\n')
-        server.stdin.flush()
-        for line in server.stdout:
-            value = json.loads(line)
-            if value.get('id') == identifier:
-                if 'error' in value:
-                    raise RuntimeError(value['error'])
-                return value['result']
-        raise RuntimeError('Codex app-server ended before replying')
-
-    try:
-        request(0, 'initialize', dict(clientInfo=dict(name='rules-read-live', version='1.0'),
-                                      capabilities=dict(experimentalApi=True)))
-        server.stdin.write('{"method":"initialized"}\n')
-        server.stdin.flush()
-        return request(1, 'hooks/list', dict(cwds=[str(lab)]))
-    finally:
-        server.stdin.close()
-        server.wait(timeout=30)
 
 
 with tempfile.TemporaryDirectory(prefix='fm-rules-read-live-', dir=root) as temporary:
@@ -97,24 +76,8 @@ with tempfile.TemporaryDirectory(prefix='fm-rules-read-live-', dir=root) as temp
             args = ['-p', prompt, '--approve', '--model', 'gpt-6.1-sol', '--thinking', 'high', '--mode', 'json', '--no-extensions', '-e', str(lab / '.pi/extensions/fm-primary-turnend-guard.ts')]
         elif harness == 'codex':
             shutil.copytree(root / '.codex', lab / '.codex')
-            config_dir = lab / 'user-config'
-            config_dir.mkdir()
-            auth = Path(os.environ.get('CODEX_HOME', Path.home() / '.codex')) / 'auth.json'
-            if auth.is_file():
-                (config_dir / 'auth.json').symlink_to(auth)
-            env['CODEX_HOME'] = str(config_dir)
-            config = '[projects.' + json.dumps(str(lab)) + ']\ntrust_level = "trusted"\n'
-            (config_dir / 'config.toml').write_text(config)
-            inventory = codex_inventory(executable, lab, env)
-            hooks = [hook for entry in inventory['data'] for hook in entry['hooks'] if hook['source'] == 'project']
-            assert {'preToolUse', 'postToolUse', 'userPromptSubmit'} <= {hook['eventName'] for hook in hooks}, inventory
-            config += '\n'.join('[hooks.state.' + json.dumps(hook['key']) + ']\ntrusted_hash = ' +
-                                json.dumps(hook['currentHash']) + '\n' for hook in hooks)
-            (config_dir / 'config.toml').write_text(config)
-            trusted = codex_inventory(executable, lab, env)
-            trusted_hooks = {hook['key']: hook for entry in trusted['data'] for hook in entry['hooks']}
-            assert all(trusted_hooks[hook['key']]['trustStatus'] == 'trusted' for hook in hooks), trusted
-            (lab / 'inventory.json').write_text(json.dumps({'discovered': inventory, 'trusted': trusted}, indent=2))
+            inventory = trust_project_hooks(executable, lab, env, {'preToolUse', 'postToolUse', 'userPromptSubmit'})
+            (lab / 'inventory.json').write_text(json.dumps(inventory, indent=2))
             args = ['exec', '--ignore-rules', '--dangerously-bypass-approvals-and-sandbox', '--model', 'gpt-6.1-sol', '-c', 'model_reasoning_effort="high"', '--json', prompt]
         elif harness == 'opencode':
             shutil.copytree(root / '.opencode', lab / '.opencode')

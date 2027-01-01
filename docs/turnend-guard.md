@@ -17,12 +17,18 @@ When the shared supervision predicate below requires a watcher and no identity-m
 Both guards require the same live lock, process identity, home/path binding, and fresh-beacon predicate.
 The guard remains a backstop; [`watcher-continuity.md`](watcher-continuity.md) owns normal continuity.
 
+## Reply check
+
+After the primary-scope check, the guard passes the reply in the hook payload to `bin/fm-ticket-owner-check.sh`, whose contract is in [ticket-owner-guard.md](ticket-owner-guard.md).
+It comes before every other check because the next stop carries only the newer reply.
+A payload without reply text, a missing `jq` and `--turn-failed` skip it.
+
 ## Captain request check
 
-After the primary-scope check, the guard runs `bin/fm-request.sh guard`, whose header owns the request rule.
-When that check permits continuation, it requires inbox coverage through `bin/fm-decision-inbox.sh guard` before the hook payload, every loop guard, hold and supervision check; [rules-read-guard.md](rules-read-guard.md#pending-questions-and-approval-waits) owns that contract and reply-context listing.
+After the reply check, the guard runs `bin/fm-request.sh guard`, whose header owns the request rule.
+When that check permits continuation, it requires inbox coverage through `bin/fm-decision-inbox.sh guard` before every loop guard, hold and supervision check; [rules-read-guard.md](rules-read-guard.md#pending-questions-and-approval-waits) owns that contract and reply-context listing.
 It refuses the turn end while a captain message is unclassified or was answered without the open requests in context, on every attempt rather than once per turn, except after a turn the provider failed.
-A request or inbox refusal never uses up the turn's supervision refusal.
+A reply, request or inbox refusal never uses up the turn's supervision refusal.
 A captain hold does not waive it, because classifying a message starts no work.
 An unusable request ledger emits a `CAPTAIN REQUEST TRACKING IS OFF` warning and permits the inbox check to run.
 omp skips `session_stop` while any async job runs, including a healthy watcher, so its extension also runs the check on every `agent_end` and starts a follow-up turn on refusal.
@@ -30,7 +36,7 @@ When `session_stop` did run, `agent_end` follows it for the same loop, so the ex
 A worker question that lands after that check has read the worker, such as one asked two seconds before a five-second check finishes, does not refuse this turn end.
 The next prompt or turn end reads the records again and finds it.
 The check never continues a turn the captain interrupts or the provider fails; its messages stay unclassified and the next working turn is refused.
-After a failed turn the omp extension passes `--turn-failed`, which skips the inbox and request checks, so the supervision check still refuses once.
+After a failed turn the omp extension passes `--turn-failed`, which skips the reply, inbox and request checks, so the supervision check still refuses once.
 Capture and request enforcement run only in the main primary checkout, excluding secondmate homes and child task worktrees; inbox and supervision checks use the broader primary scope below.
 Messages are recorded on omp and Claude primaries only; Codex, OpenCode, Pi and Grok primaries record none, though a pending message or missing receipt left by another session still refuses their stop within each host's own continuation limits.
 Answers typed into omp's question dialogs are recorded; answers typed into Claude's question dialogs are not.
@@ -64,7 +70,7 @@ After the request and inbox checks permit continuation, the supervision check al
 
 - Claude registers two `Stop` hooks in `.claude/settings.json`, both anchored through `CLAUDE_PROJECT_DIR`: `bin/fm-turnend-guard.sh --claude`, and `bin/fm-claude-stop-autoarm.sh` with `asyncRewake: true` and `timeout: 28800`.
 - Codex registers a `Stop` hook in `.codex/hooks.json`, anchors the executable to the hook process working directory, verifies a Firstmate-shaped hook-bearing root, and passes the original payload to the shared guard.
-- OpenCode listens for `session.idle` in `.opencode/plugins/fm-primary-turnend-guard.js`, lets the watcher coordinator act first, and calls `client.session.promptAsync` once when the guard returns 2.
+- OpenCode listens for `session.idle` in `.opencode/plugins/fm-primary-turnend-guard.js`; after any pending [ticket-owner reply retry](ticket-owner-guard.md#replies), it lets the watcher coordinator act before the supervision guard and calls `client.session.promptAsync` once when that guard returns 2.
 - Pi listens for `agent_settled` in `.pi/extensions/fm-primary-turnend-guard.ts`, runs once per logical agent run, and calls `pi.sendUserMessage(..., { deliverAs: "followUp" })` once when the guard returns 2.
 - Grok registers a `Stop` hook in `.grok/hooks/fm-primary-turnend-guard.json` and delegates capability selection to `bin/fm-turnend-guard-grok.sh`.
   The tracked Claude Stop entries are inert when `GROK_AGENT` is present, so Grok's Claude-compatible settings loading cannot create a second continuation path.
@@ -77,7 +83,7 @@ Those two scripts own the exact authorization and cleanup mechanics.
 
 Claude and Codex can block a Stop directly with exit status 2 and stderr.
 Both payloads carry `stop_hook_active`.
-In the default Codex mode, a true value lets the second supervision stop finish after one forced continuation; the refusal accounting above preserves that continuation after an inbox or request block.
+In the default Codex mode, a true value lets the second supervision stop finish after one forced continuation; the refusal accounting above preserves that continuation after a reply, inbox or request block.
 
 An active [captain hold](supervision-protocols/claude.md#captain-hold) intentionally bypasses watcher recovery for Claude and omp (`--omp`), after the request and inbox checks above.
 Claude runs the guard with `--claude`, which ignores `stop_hook_active` and cooperates with the Stop-owned auto-arm.

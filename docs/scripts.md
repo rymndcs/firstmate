@@ -48,6 +48,7 @@ The shared no-mistakes gate refusal for fleet lifecycle entrypoints is summarize
 | `fm-rules-read-guard.py` | Session receipt, applicable-rule and protected-command subject owner (docs/rules-read-guard.md) |
 | `fm-rules-read-command-policy.mjs` | Classify protected commands, literal routing and whole-file shell reads (docs/rules-read-guard.md) |
 | `fm-decision-inbox.sh` | Read-only pending-wait context and inbox coverage, implemented by `fm-decision-inbox.py` (docs/rules-read-guard.md) |
+| `fm-ticket-owner-check.sh` | Refuse work on, and replies that offer, a ticket the home's private check refuses (docs/ticket-owner-guard.md) |
 | `fm-process-pretool-check.sh` | Scoped PreToolUse transport for the worker and validation process-kill guard (docs/process-kill-guard.md) |
 | `fm-process-command-policy.mjs` | Owner of the process-kill guard's literal word-filter decision (docs/process-kill-guard.md) |
 | `fm-supervision-instructions.sh` | Render the session-start primary-harness supervision block or the one-line repair instruction |
